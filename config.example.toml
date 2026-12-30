@@ -29,8 +29,8 @@ start_phrase_alone = [
 # are ordinary speech. With require_start_phrase it must also be Hex's own stop
 # phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
-# Other ways Hex writes your stop phrase.
-stop_phrase_variants = ["ya done", "yadan"]
+# Other ways your stop phrase gets written, also by the Hindi model.
+stop_phrase_variants = ["ya done", "yadan", "ya dan", "yeh done", "ye done"]
 # Said just before the stop phrase, this throws the dictation away.
 abort_phrase = "cancel prompt"
 # How alike heard and configured phrases must be, 0.0 to 1.0.

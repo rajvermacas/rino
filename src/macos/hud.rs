@@ -7,10 +7,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSEvent, NSFont,
-    NSLineBreakMode, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent,
+    NSFont, NSLineBreakMode, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
+    NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
@@ -49,6 +49,8 @@ pub struct View {
     pub status: String,
     /// Marks that someone is being heard right now.
     pub is_live: bool,
+    /// Shows a spinner: something is on its way.
+    pub is_busy: bool,
     pub text: String,
     pub choices: Vec<String>,
     /// The label of the button that throws the text away.
@@ -296,16 +298,26 @@ impl Panel {
         }
 
         let header = height - pad - HEADER;
-        let dot = NSTextField::labelWithString(&NSString::from_str("●"), main);
-        dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
-        let colour = if view.is_live {
-            NSColor::systemRedColor()
+        if view.is_busy {
+            let spinner = NSProgressIndicator::new(main);
+            spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+            spinner.setControlSize(NSControlSize::Mini);
+            spinner.setFrame(rect(PAD - 2.0, header + 2.0, 12.0, 12.0));
+            content.addSubview(&spinner);
+            // SAFETY: any sender is allowed, and none is given.
+            unsafe { spinner.startAnimation(None) };
         } else {
-            NSColor::tertiaryLabelColor()
-        };
-        dot.setTextColor(Some(&colour));
-        dot.setFrame(rect(PAD, header + 1.0, 14.0, 14.0));
-        content.addSubview(&dot);
+            let dot = NSTextField::labelWithString(&NSString::from_str("●"), main);
+            dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
+            let colour = if view.is_live {
+                NSColor::systemRedColor()
+            } else {
+                NSColor::tertiaryLabelColor()
+            };
+            dot.setTextColor(Some(&colour));
+            dot.setFrame(rect(PAD, header + 1.0, 14.0, 14.0));
+            content.addSubview(&dot);
+        }
         let status = NSTextField::labelWithString(&NSString::from_str(&view.status), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);

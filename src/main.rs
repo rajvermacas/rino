@@ -4,6 +4,7 @@ mod hex;
 mod macos;
 mod phrases;
 mod pin;
+mod romanize;
 mod router;
 mod run;
 mod state;
@@ -124,8 +125,9 @@ fn main() -> Result<()> {
         Command::Learn => runtime.block_on(learn(config)),
         Command::Listen => runtime.block_on(async {
             let hex = hex::Hex::new(config.hex.clone())?;
+            let tiny = tiny::Tiny::for_config(&config)?;
             let mut vad = vad::Silero::new()?;
-            let mut listener = wake::Listener::open(&config, &hex, &mut vad)?;
+            let mut listener = wake::Listener::open(&config, &hex, tiny.as_ref(), &mut vad)?;
             println!("listening; press Ctrl-C to stop");
             loop {
                 let text = listener.hear().await?;
@@ -231,7 +233,7 @@ async fn learn(mut config: Config) -> Result<()> {
     const ROUNDS: usize = 10;
     let hex = hex::Hex::new(config.hex.clone())?;
     let mut vad = vad::Silero::new()?;
-    let mut listener = wake::Listener::open(&config, &hex, &mut vad)?;
+    let mut listener = wake::Listener::open(&config, &hex, None, &mut vad)?;
     println!("Each time you see \"say it\", say just the name, in your normal voice.\n");
     let mut found = Vec::new();
     let (mut known, mut unheard, mut blank, mut strange) = (0, 0, 0, 0);
@@ -277,6 +279,10 @@ fn require_accessibility() -> Result<()> {
 
 /// Prints what matters about Hex, and refuses a setup that can't finish.
 async fn probe(config: &Config) -> Result<()> {
+    if !config.require_start_phrase {
+        println!("everything you say before {:?} is sent", config.stop_phrase);
+        return Ok(());
+    }
     let health = hex::Hex::new(config.hex.clone())?.health().await?;
     println!(
         "Hex {} is {}, model {} ({})",
@@ -290,10 +296,6 @@ async fn probe(config: &Config) -> Result<()> {
         },
     );
     ensure!(health.ready, "Hex is missing a permission or its model");
-    if !config.require_start_phrase {
-        println!("everything you say before {:?} is sent", config.stop_phrase);
-        return Ok(());
-    }
     let same = health
         .stop_phrase
         .as_deref()

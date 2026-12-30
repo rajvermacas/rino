@@ -64,15 +64,19 @@ struct Message {
 pub struct App {
     config: Config,
     hex: Hex,
+    /// Absent when Hex does the listening, after a start phrase.
+    tiny: Option<Tiny>,
     state: State,
 }
 
 impl App {
     pub fn new(config: Config) -> Result<Self> {
         let hex = Hex::new(config.hex.clone())?;
+        let tiny = Tiny::for_config(&config)?;
         Ok(Self {
             config,
             hex,
+            tiny,
             state: State::Idle,
         })
     }
@@ -101,10 +105,6 @@ impl App {
 
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
-        let tiny = Tiny::new(vec![
-            self.config.stop_phrase.clone(),
-            self.config.abort_phrase.clone(),
-        ])?;
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
@@ -116,11 +116,12 @@ impl App {
             }
             hud::idle();
             let listen = async {
-                let mut listener = Listener::open(&self.config, &self.hex, &mut vad)?;
-                if self.config.require_start_phrase {
+                let mut listener =
+                    Listener::open(&self.config, &self.hex, self.tiny.as_ref(), &mut vad)?;
+                let Some(tiny) = &self.tiny else {
                     return listener.wait_for_start().await.map(Some);
-                }
-                Ok(match listener.wait_for_message(&tiny).await? {
+                };
+                Ok(match listener.wait_for_message(tiny).await? {
                     wake::Message::Finished(wake) => Some(wake),
                     wake::Message::Aborted => None,
                 })
@@ -233,6 +234,13 @@ impl App {
             }
         };
         self.step(Event::Approved)?;
+        // No Cancel button any more: from here on it is being pasted.
+        hud::show(View {
+            status: format!("Sending to {}", target.info.display()),
+            is_busy: true,
+            text: text.clone(),
+            ..View::default()
+        });
         self.inject(target, &text)
     }
 
@@ -278,7 +286,12 @@ impl App {
     /// Lets Hex record. Returns the text and whether the time limit ended it.
     async fn record(&self, vad: &mut Silero) -> Result<(String, bool)> {
         let mut listener = if self.config.listen_during_capture {
-            Some(Listener::open(&self.config, &self.hex, vad)?)
+            Some(Listener::open(
+                &self.config,
+                &self.hex,
+                self.tiny.as_ref(),
+                vad,
+            )?)
         } else {
             None
         };
@@ -346,6 +359,7 @@ impl App {
         hud::take_click();
         hud::show(View {
             status: format!("Sending to {}", target.info.display()),
+            is_busy: true,
             text: text.to_owned(),
             cancel: "Cancel",
             ..View::default()
@@ -394,7 +408,7 @@ impl App {
         let deadline = Instant::now() + time;
         // Someone still talking may be saying "cancel", so hear them out.
         let latest = deadline + Duration::from_secs(5);
-        let mut listener = Listener::open(&self.config, &self.hex, vad)
+        let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
         loop {

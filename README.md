@@ -1,6 +1,7 @@
 # Rino
 
-Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomalyco/hex).
+Hands-free dictation into any Mac app, in English and Hindi. It can also run on top of
+[Hex](https://github.com/anomalyco/hex).
 
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
@@ -12,6 +13,9 @@ presses Return. Say "cancel" to stop it.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
+
+Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
+English letters: "ise theek kar do".
 
 A message is everything said since the last 10 seconds of silence, up to 3 minutes.
 Speech that isn't followed by the stop phrase is dropped. To start with "Hey Rino"
@@ -58,10 +62,10 @@ with `RINO_SIGN_IDENTITY="its name" scripts/bundle.sh`.
 
 ## Privacy
 
-Audio stays on this Mac and is never written to disk. While Rino listens, it keeps
-up to 3 minutes of recent speech in memory and checks it with TinyASR, a small model
-inside Rino. Only when that seems to end with the stop or cancel phrase does Hex
-transcribe it. With `require_start_phrase`, Hex checks each stretch of speech instead.
+Audio stays on this Mac and is never written to disk. TinyASR, a set of small models
+inside Rino, turns it into text; Rino keeps the text of up to 3 minutes of recent
+speech in memory. Hex isn't used, except with `require_start_phrase`, where it
+does all the listening and writing.
 
 Each finished dictation is sent to OpenRouter with the app names and window titles
 of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, or

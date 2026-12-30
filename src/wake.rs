@@ -6,7 +6,7 @@ use crate::{
     hex::Hex,
     macos::hud::{self, Click, View},
     phrases::{self, Wake},
-    tiny::Tiny,
+    tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
 };
 use anyhow::Result;
@@ -19,8 +19,7 @@ const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
 
-/// TinyASR is rough: it writes "you're done" for "yeah done". A loose match is
-/// enough to ask Hex, which then has to match properly.
+/// How much an unclear ending must look like the stop phrase.
 const LOOSE_MATCH: f64 = 0.5;
 /// TinyASR often finds no words at all in clips shorter than this.
 const SHORT_CLIP: usize = RATE * 2;
@@ -32,32 +31,32 @@ struct Draft {
 }
 
 struct Clip {
-    audio: Vec<f32>,
-    /// TinyASR's version, for the panel.
-    rough: String,
+    samples: usize,
+    language: Language,
+    text: String,
 }
 
 impl Draft {
+    fn language(&self) -> Option<Language> {
+        self.clips.last().map(|c| c.language)
+    }
+
     /// Someone may talk all day without the stop phrase, so only the newest
     /// `max_seconds` are kept.
     fn add(&mut self, clip: Clip, max_seconds: u64) {
         self.clips.push(clip);
-        let mut total: usize = self.clips.iter().map(|c| c.audio.len()).sum();
+        let mut total: usize = self.clips.iter().map(|c| c.samples).sum();
         while total > max_seconds as usize * RATE && self.clips.len() > 1 {
-            total -= self.clips.remove(0).audio.len();
+            total -= self.clips.remove(0).samples;
         }
     }
 
     /// All that was said so far, followed by what is being said now.
     fn text(&self, current: &str) -> String {
-        let said = self.clips.iter().map(|c| c.rough.as_str());
+        let said = self.clips.iter().map(|c| c.text.as_str());
         let parts: Vec<_> = said.chain([current]).filter(|t| !t.is_empty()).collect();
         parts.join(" ")
     }
-}
-
-fn audio_of(clips: &[Clip]) -> Vec<f32> {
-    clips.iter().flat_map(|c| &c.audio).copied().collect()
 }
 
 /// Shows the text so far, or just the pill if no words were recognised yet.
@@ -79,10 +78,55 @@ fn ends_with(text: &str, phrase: &str, threshold: f64) -> bool {
     phrases::strip_suffix(text, phrase, threshold).is_some()
 }
 
-/// Whether a rough transcript might end with the stop or abort phrase.
-fn may_be_finished(text: &str, config: &Config) -> bool {
-    ends_with(text, &config.stop_phrase, LOOSE_MATCH)
-        || ends_with(text, &config.abort_phrase, LOOSE_MATCH)
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    None,
+    /// The text before the stop phrase.
+    Stop(String),
+    Abort,
+}
+
+/// How a stretch of speech ends.
+fn ending(
+    text: &str,
+    audio: &[f32],
+    language: Language,
+    tiny: &Tiny,
+    config: &Config,
+) -> Result<Ending> {
+    if ends_with(text, &config.abort_phrase, config.match_threshold) {
+        return Ok(Ending::Abort);
+    }
+    if let Some(rest) = phrases::strip_stop(text, config) {
+        return Ok(Ending::Stop(rest.to_owned()));
+    }
+    if language == Language::Hindi || !is_unclear(text, audio.len(), config) {
+        return Ok(Ending::None);
+    }
+    let second = tiny.transcribe(audio, Language::Hindi)?;
+    Ok(if phrases::strip_stop(&second, config).is_some() {
+        let rest = phrases::strip_suffix(text, &config.stop_phrase, LOOSE_MATCH);
+        Ending::Stop(rest.unwrap_or_default().to_owned())
+    } else {
+        Ending::None
+    })
+}
+
+/// Whether the English model may have missed the stop phrase. It often writes
+/// "you're done" for "yeah done", or nothing for a short clip. The Hindi model
+/// hears the phrase better, but takes "yeah, gone" for it too, so it is asked
+/// only when the last word is right.
+fn is_unclear(text: &str, samples: usize, config: &Config) -> bool {
+    let last_word = |t: &str| {
+        let word = t.split_whitespace().next_back().unwrap_or_default();
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    if text.is_empty() {
+        return samples < SHORT_CLIP;
+    }
+    last_word(text) == last_word(&config.stop_phrase)
+        && ends_with(text, &config.stop_phrase, LOOSE_MATCH)
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,6 +140,8 @@ pub enum Message {
 pub struct Listener<'a> {
     config: &'a Config,
     hex: &'a Hex,
+    /// Without it, Hex transcribes.
+    tiny: Option<&'a Tiny>,
     vad: &'a mut Silero,
     segmenter: Segmenter,
     mic: Mic,
@@ -103,10 +149,16 @@ pub struct Listener<'a> {
 }
 
 impl<'a> Listener<'a> {
-    pub fn open(config: &'a Config, hex: &'a Hex, vad: &'a mut Silero) -> Result<Self> {
+    pub fn open(
+        config: &'a Config,
+        hex: &'a Hex,
+        tiny: Option<&'a Tiny>,
+        vad: &'a mut Silero,
+    ) -> Result<Self> {
         Ok(Self {
             config,
             hex,
+            tiny,
             vad,
             segmenter: Segmenter::new(&config.vad),
             mic: Mic::open()?,
@@ -131,11 +183,23 @@ impl<'a> Listener<'a> {
         self.segmenter.current().is_some()
     }
 
+    async fn transcribe(&self, audio: &[f32]) -> Result<String> {
+        match self.tiny {
+            Some(tiny) => tiny.transcribe(audio, tiny.language(audio, None)),
+            None => self.hex.transcribe(audio).await,
+        }
+    }
+
+    /// Whether Hex is recording by itself. Rino works without Hex running.
+    async fn is_hex_dictating(&self) -> bool {
+        self.hex.is_dictating().await.unwrap_or(false)
+    }
+
     /// The next thing said, as text.
     pub async fn hear(&mut self) -> Result<String> {
         loop {
             if let Some(utterance) = self.poll()? {
-                return self.hex.transcribe(&utterance).await;
+                return self.transcribe(&utterance).await;
             }
             tokio::time::sleep(POLL).await;
         }
@@ -146,7 +210,7 @@ impl<'a> Listener<'a> {
         let deadline = tokio::time::Instant::now() + time;
         while tokio::time::Instant::now() < deadline {
             if let Some(utterance) = self.poll()? {
-                return self.hex.transcribe(&utterance).await.map(Some);
+                return self.transcribe(&utterance).await.map(Some);
             }
             tokio::time::sleep(POLL).await;
         }
@@ -176,32 +240,54 @@ impl<'a> Listener<'a> {
             }
             let is_speaking = self.is_hearing_speech();
             if is_speaking && !was_speaking {
-                is_hex_dictating = self.hex.is_dictating().await?;
+                is_hex_dictating = self.is_hex_dictating().await;
                 next_refresh = Instant::now() + REFRESH;
             }
             was_speaking = is_speaking;
             if let Some(audio) = utterance {
                 last_speech = Instant::now();
-                if is_hex_dictating || self.hex.is_dictating().await? {
+                if is_hex_dictating || self.is_hex_dictating().await {
                     draft = Draft::default();
                     hud::idle();
                     continue;
                 }
-                let rough = tiny.transcribe(&audio)?;
-                let may_be_finished = may_be_finished(&rough, self.config)
-                    || (rough.is_empty() && audio.len() < SHORT_CLIP);
-                draft.add(Clip { audio, rough }, self.config.max_capture_seconds);
-                if may_be_finished {
-                    show("Finishing…".into(), false, draft.text(""));
-                    if let Some(message) = self.confirm(&draft).await? {
-                        return Ok(message);
+                let language = tiny.language(&audio, draft.language());
+                let text = tiny.transcribe(&audio, language)?;
+                let ending = ending(&text, &audio, language, tiny, self.config)?;
+                let clip = |text| Clip {
+                    samples: audio.len(),
+                    language,
+                    text,
+                };
+                match ending {
+                    Ending::Abort => return Ok(Message::Aborted),
+                    Ending::Stop(rest) => {
+                        draft.add(clip(rest), self.config.max_capture_seconds);
+                        let said = draft.text("");
+                        hud::show(View {
+                            status: "Choosing the window…".into(),
+                            is_busy: true,
+                            text: said.clone(),
+                            ..View::default()
+                        });
+                        let text = format!("{said} {}", self.config.stop_phrase);
+                        return Ok(Message::Finished(
+                            phrases::match_start(&text, self.config).unwrap_or(Wake {
+                                alias: None,
+                                rest: text,
+                            }),
+                        ));
+                    }
+                    Ending::None => {
+                        draft.add(clip(text), self.config.max_capture_seconds);
+                        show(waiting.clone(), false, draft.text(""));
                     }
                 }
-                show(waiting.clone(), false, draft.text(""));
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
                 let started = Instant::now();
                 let current = self.segmenter.current().unwrap_or_default();
-                let rough = tiny.transcribe(current)?;
+                let language = tiny.language(current, draft.language());
+                let rough = tiny.transcribe(current, language)?;
                 show("Listening…".into(), true, draft.text(&rough));
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
@@ -211,42 +297,6 @@ impl<'a> Listener<'a> {
             }
             tokio::time::sleep(POLL).await;
         }
-    }
-
-    /// Has Hex transcribe the draft. `None` when it isn't finished after all.
-    async fn confirm(&self, draft: &Draft) -> Result<Option<Message>> {
-        let config = self.config;
-        let is_stop = |text: &str| phrases::strip_stop(text, config).is_some();
-        let is_abort = |text: &str| ends_with(text, &config.abort_phrase, config.match_threshold);
-        let ends = |text: &str| is_stop(text) || is_abort(text);
-        let Some((last, earlier)) = draft.clips.split_last() else {
-            return Ok(None);
-        };
-        let ending = self.hex.transcribe(&last.audio).await?;
-        // Don't redo a long message for every cough.
-        if !ends(&ending) && (earlier.is_empty() || last.rough.is_empty()) {
-            return Ok(None);
-        }
-        let mut text = ending;
-        if !earlier.is_empty() {
-            // Hex does better with the whole message than with its pieces,
-            // unless it then loses the ending.
-            let whole = self.hex.transcribe(&audio_of(&draft.clips)).await?;
-            text = if ends(&whole) || !ends(&text) {
-                whole
-            } else {
-                format!("{} {text}", self.hex.transcribe(&audio_of(earlier)).await?)
-            };
-        }
-        if is_abort(&text) {
-            return Ok(Some(Message::Aborted));
-        }
-        Ok(is_stop(&text).then(|| {
-            Message::Finished(phrases::match_start(&text, config).unwrap_or(Wake {
-                alias: None,
-                rest: text,
-            }))
-        }))
     }
 
     /// Waits for the start phrase at the beginning of an utterance.
@@ -286,30 +336,25 @@ mod tests {
         let mut draft = Draft::default();
         for n in [1.0, 2.0, 3.0] {
             let clip = Clip {
-                audio: vec![n; 4 * RATE],
-                rough: format!("part {n}"),
+                samples: 4 * RATE,
+                language: Language::English,
+                text: format!("part {n}"),
             };
             draft.add(clip, 10);
         }
-        let audio = audio_of(&draft.clips);
-        assert_eq!((audio.len(), audio[0]), (8 * RATE, 2.0));
         assert_eq!(draft.text("and now"), "part 2 part 3 and now");
         assert_eq!(draft.text(""), "part 2 part 3");
     }
 
     #[test]
-    fn rough_transcripts_are_matched_loosely() {
+    fn only_unclear_endings_get_a_second_opinion() {
         let config = Config::parse("").unwrap();
-        for text in [
-            "Yeah, done.",
-            "Fix the login bug, you're done.",
-            "Fix the login box, ya done.",
-            "Delete it. Cancel prompt.",
-        ] {
-            assert!(may_be_finished(text, &config), "{text}");
+        for text in ["Fix the login bug, you're done.", "Here done.", ""] {
+            assert!(is_unclear(text, RATE, &config), "{text}");
         }
-        for text in ["", "Should we get lunch now?", "Please check the parser."] {
-            assert!(!may_be_finished(text, &config), "{text}");
+        for text in ["Yeah, gone.", "Yeah, one.", "Please check the parser."] {
+            assert!(!is_unclear(text, RATE, &config), "{text}");
         }
+        assert!(!is_unclear("", 5 * RATE, &config));
     }
 }
