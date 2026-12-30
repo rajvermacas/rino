@@ -1,0 +1,426 @@
+//! Decides which candidate gets the transcript, and whether that is sure enough
+//! to act on without asking.
+
+use crate::{
+    config::{Alias, Config, JevConfig},
+    phrases,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+
+/// A place a transcript could go. Serialised by `list-targets --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub id: String,
+    pub app_name: String,
+    pub bundle_id: String,
+    pub window_title: String,
+    pub ax_role: String,
+    pub ax_label_or_placeholder: String,
+    pub is_editable: bool,
+    pub is_focused: bool,
+    /// 0 is the frontmost window.
+    pub recency_rank: usize,
+}
+
+impl Candidate {
+    pub fn display(&self) -> String {
+        let title: String = self.window_title.chars().take(48).collect();
+        let place = match (self.app_name.as_str(), title.as_str()) {
+            (app, "") => app.to_owned(),
+            (app, title) => format!("{app} / {title}"),
+        };
+        match self.ax_label_or_placeholder.as_str() {
+            "" => place,
+            label => format!("{place} / {}", label.chars().take(32).collect::<String>()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    pub target_id: String,
+    pub confidence: f64,
+    pub reason: String,
+    /// The transcript without the words that named the target, if there were any.
+    pub message: Option<String>,
+}
+
+pub trait Router {
+    /// `None` means this router has no opinion and the next one should decide.
+    async fn route(&self, transcript: &str, candidates: &[Candidate]) -> Result<Option<Decision>>;
+}
+
+pub fn alias_matches(alias: &Alias, candidate: &Candidate) -> bool {
+    let title = candidate.window_title.to_lowercase();
+    alias.bundle_ids.contains(&candidate.bundle_id)
+        || alias
+            .title_contains
+            .iter()
+            .any(|part| title.contains(&part.to_lowercase()))
+}
+
+/// Tier 1: a named or pinned alias, else the focused input.
+pub struct Rules<'a> {
+    pub config: &'a Config,
+    /// The alias the user said, or else the pinned one.
+    pub alias: Option<&'a str>,
+}
+
+impl Router for Rules<'_> {
+    async fn route(&self, _: &str, candidates: &[Candidate]) -> Result<Option<Decision>> {
+        let decide = |c: &Candidate, confidence, reason: String| {
+            Ok(Some(Decision {
+                target_id: c.id.clone(),
+                confidence,
+                reason,
+                message: None,
+            }))
+        };
+        if let Some(name) = self.alias {
+            let alias = self
+                .config
+                .aliases
+                .get(name)
+                .with_context(|| format!("unknown alias {name:?}"))?;
+            let mut matches: Vec<_> = candidates
+                .iter()
+                .filter(|c| alias_matches(alias, c))
+                .collect();
+            if matches.iter().any(|c| c.is_editable) {
+                matches.retain(|c| c.is_editable);
+            }
+            let focused = matches.iter().find(|c| c.is_focused);
+            return match (focused, matches.as_slice()) {
+                (Some(c), _) => decide(c, 1.0, format!("{name} is focused")),
+                (None, [only]) => decide(only, 0.95, format!("the only {name} input")),
+                (None, [first, ..]) => {
+                    decide(first, 0.5, format!("{} inputs match {name}", matches.len()))
+                }
+                (None, []) => Ok(None),
+            };
+        }
+        match candidates.iter().find(|c| c.is_focused) {
+            Some(c) => decide(c, 1.0, "focused input".into()),
+            None => Ok(None),
+        }
+    }
+}
+
+/// Tier 2: Jev, a model that answers multiple-choice questions.
+pub struct Jev<'a> {
+    config: &'a JevConfig,
+    http: reqwest::Client,
+}
+
+/// Windows offered to Jev, most recent first.
+const MAX_OPTIONS: usize = 40;
+const NONE: &str = "none";
+
+impl<'a> Jev<'a> {
+    pub fn new(config: &'a JevConfig) -> Result<Self> {
+        let url = reqwest::Url::parse(&config.url).context("jev.url")?;
+        let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        ensure!(
+            url.scheme() == "https" || (url.scheme() == "http" && local),
+            "jev.url must be https, or http on this Mac: it receives your dictation"
+        );
+        let mut http = reqwest::Client::builder()
+            .timeout(Duration::from_millis(config.timeout_ms))
+            .redirect(reqwest::redirect::Policy::none());
+        if local {
+            http = http.no_proxy();
+        }
+        Ok(Self {
+            config,
+            http: http.build()?,
+        })
+    }
+
+    async fn ask(&self, body: &Value) -> Result<Value> {
+        let mut request = self.http.post(&self.config.url).json(body);
+        if !self.config.api_key_env.is_empty() {
+            let key = std::env::var(&self.config.api_key_env)
+                .with_context(|| format!("reading ${}", self.config.api_key_env))?;
+            request = request.bearer_auth(key);
+        }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+
+    fn questions(&self, transcript: &str, candidates: &[Candidate]) -> Value {
+        let mut windows: Map<String, Value> = candidates
+            .iter()
+            .take(MAX_OPTIONS)
+            .map(|c| (c.id.clone(), c.display().into()))
+            .collect();
+        windows.insert(
+            NONE.into(),
+            "The dictation does not say which app or window it should be typed into".into(),
+        );
+        let mut parts: Map<String, Value> = phrases::instruction_splits(transcript)
+            .iter()
+            .enumerate()
+            .map(|(i, (instruction, _))| (format!("p{i}"), (*instruction).into()))
+            .collect();
+        parts.insert(NONE.into(), "No words do; all of it is the message".into());
+        let mut body = json!({
+            "state": {"dictation": transcript},
+            "questions": {
+                "target": {
+                    "type": "choice",
+                    "instructions": "The user dictated this text to be typed into one of their \
+                                     open windows. Which window did they ask for?",
+                    "criteria": windows,
+                },
+                "instruction": {
+                    "type": "choice",
+                    "instructions": "Which words only tell the assistant which app or window to \
+                                     type into, and are not part of the message itself?",
+                    "criteria": parts,
+                },
+            },
+        });
+        if !self.config.model.is_empty() {
+            body["model"] = self.config.model.as_str().into();
+        }
+        body
+    }
+}
+
+impl Router for Jev<'_> {
+    async fn route(&self, transcript: &str, candidates: &[Candidate]) -> Result<Option<Decision>> {
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let reply = self.ask(&self.questions(transcript, candidates)).await?;
+        parse_answers(&reply, transcript, candidates, self.config.min_confidence)
+    }
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    choice: String,
+    confidence: f64,
+}
+
+/// `None` when the user named no window. Naming one takes two agreeing answers:
+/// the window, and the words that name it. "The terminal shows an error"
+/// mentions a window but holds no instruction, so it must not count as sure.
+fn parse_answers(
+    reply: &Value,
+    transcript: &str,
+    candidates: &[Candidate],
+    min_confidence: f64,
+) -> Result<Option<Decision>> {
+    let answer = |question: &str| -> Result<Choice> {
+        let answer = Choice::deserialize(&reply["answers"][question])
+            .with_context(|| format!("Jev didn't answer {question:?}"))?;
+        ensure!(
+            (0.0..=1.0).contains(&answer.confidence),
+            "Jev sent a confidence outside 0 to 1"
+        );
+        Ok(answer)
+    };
+    let target = answer("target")?;
+    if target.choice == NONE {
+        return Ok(None);
+    }
+    ensure!(
+        candidates.iter().any(|c| c.id == target.choice),
+        "Jev chose a window that doesn't exist"
+    );
+    let instruction = answer("instruction")?;
+    let splits = phrases::instruction_splits(transcript);
+    let split = instruction
+        .choice
+        .strip_prefix('p')
+        .and_then(|i| splits.get(i.parse::<usize>().ok()?));
+    let (confidence, message) = match split {
+        Some((_, message)) => (
+            target.confidence.min(instruction.confidence),
+            (instruction.confidence >= min_confidence).then(|| (*message).to_owned()),
+        ),
+        None => (0.0, None),
+    };
+    Ok(Some(Decision {
+        target_id: target.choice,
+        confidence,
+        reason: "chosen by Jev".into(),
+        message,
+    }))
+}
+
+/// Runs the tiers in order: the alias the user said, the window they described,
+/// the pinned alias, then the focused input. If Jev fails they may have named a
+/// window nobody understood, so `None` makes the caller ask.
+pub async fn decide(
+    config: &Config,
+    spoken: Option<&str>,
+    pinned: Option<&str>,
+    transcript: &str,
+    candidates: &[Candidate],
+) -> Result<Option<Decision>> {
+    if spoken.is_none() && config.jev.enabled {
+        match Jev::new(&config.jev)?.route(transcript, candidates).await {
+            Ok(None) => {}
+            Ok(decision) => return Ok(decision),
+            Err(e) => {
+                tracing::warn!("Jev failed: {e:#}");
+                return Ok(None);
+            }
+        }
+    }
+    let alias = spoken.or(pinned);
+    Rules { config, alias }.route(transcript, candidates).await
+}
+
+/// Tier 3: whether to go ahead after a preview, rather than hold and ask.
+pub fn is_sure(config: &Config, decision: &Decision, candidate: &Candidate) -> bool {
+    candidate.is_editable && decision.confidence >= config.jev.min_confidence
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(id: &str, bundle: &str, title: &str) -> Candidate {
+        Candidate {
+            id: id.into(),
+            app_name: "App".into(),
+            bundle_id: bundle.into(),
+            window_title: title.into(),
+            ax_role: "AXTextArea".into(),
+            ax_label_or_placeholder: String::new(),
+            is_editable: true,
+            is_focused: false,
+            recency_rank: 0,
+        }
+    }
+
+    fn windows() -> Vec<Candidate> {
+        let mut all = vec![
+            candidate("term", "com.apple.Terminal", "✳ Claude Code"),
+            candidate("slack", "com.tinyspeck.slackmacgap", "general"),
+            candidate("chrome", "com.google.Chrome", "Docs"),
+            candidate("brave", "com.brave.Browser", "News"),
+        ];
+        all[0].is_focused = true;
+        all
+    }
+
+    async fn pick(config: &str, alias: Option<&str>, all: &[Candidate]) -> Option<(String, bool)> {
+        let mut config = Config::parse(config).unwrap();
+        config.jev.enabled = config.jev.url.contains(":1/");
+        let d = decide(&config, alias, None, "hi", all).await.unwrap()?;
+        let c = all.iter().find(|c| c.id == d.target_id).unwrap();
+        let sure = is_sure(&config, &d, c);
+        Some((d.target_id, sure))
+    }
+
+    #[tokio::test]
+    async fn tier_one_rules() {
+        let all = windows();
+        let yes = |id: &str| Some((id.to_owned(), true));
+        assert_eq!(pick("", None, &all).await, yes("term"));
+        assert_eq!(pick("", Some("claude"), &all).await, yes("term"));
+        assert_eq!(pick("", Some("slack"), &all).await, yes("slack"));
+        // Two browsers: a guess, never sent without asking.
+        assert_eq!(
+            pick("", Some("browser"), &all).await,
+            Some(("chrome".into(), false))
+        );
+        // An alias with no window must not fall back to the focused input.
+        assert_eq!(pick("", Some("cursor"), &all).await, None);
+    }
+
+    #[tokio::test]
+    async fn uneditable_target_is_never_sure() {
+        let mut all = windows();
+        all[0].is_editable = false;
+        assert_eq!(pick("", None, &all).await, Some(("term".into(), false)));
+    }
+
+    #[tokio::test]
+    async fn failing_jev_asks_instead_of_following_focus() {
+        let config = "[jev]\nurl='http://127.0.0.1:1/x'";
+        assert_eq!(pick(config, None, &windows()).await, None);
+    }
+
+    #[test]
+    fn jev_url_must_be_private() {
+        for (url, ok) in [
+            ("https://example.com/v1", true),
+            ("http://localhost:1/v1", true),
+            ("http://example.com/v1", false),
+            ("http://127.0.0.1.example.com/v1", false),
+        ] {
+            let mut config = Config::parse("").unwrap().jev;
+            config.url = url.into();
+            assert_eq!(Jev::new(&config).is_ok(), ok, "{url}");
+        }
+    }
+
+    fn answers(window: (&str, f64), part: (&str, f64)) -> Value {
+        json!({"answers": {
+            "target": {"type": "choice", "choice": window.0, "confidence": window.1},
+            "instruction": {"type": "choice", "choice": part.0, "confidence": part.1},
+        }})
+    }
+
+    #[test]
+    fn jev_answers_become_decisions() {
+        let text = "Put this in Slack, hello team";
+        let all = windows();
+        let parse = |reply: &Value| parse_answers(reply, text, &all, 0.55);
+
+        let d = parse(&answers(("slack", 0.9), ("p0", 0.8)))
+            .unwrap()
+            .unwrap();
+        assert_eq!((d.target_id.as_str(), d.confidence), ("slack", 0.8));
+        assert_eq!(d.message.as_deref(), Some("hello team"));
+
+        assert_eq!(parse(&answers(("none", 0.9), ("p0", 0.8))).unwrap(), None);
+
+        // Unsure which words are the instruction: keep them all, and ask.
+        for part in [("p0", 0.4), ("none", 0.9), ("p99", 0.9)] {
+            let d = parse(&answers(("slack", 0.9), part)).unwrap().unwrap();
+            assert!(d.confidence < 0.55 && d.message.is_none(), "{part:?}");
+        }
+    }
+
+    #[test]
+    fn bad_jev_answers_are_refused() {
+        let all = windows();
+        for bad in [
+            answers(("nope", 0.9), ("p0", 0.9)),
+            answers(("slack", 7.0), ("p0", 0.9)),
+            json!({"answers": {}}),
+            json!("slack"),
+        ] {
+            assert!(parse_answers(&bad, "a, b", &all, 0.55).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn candidate_json_has_the_documented_fields() {
+        let json = serde_json::to_value(candidate("a", "b", "c")).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "app_name",
+                "ax_label_or_placeholder",
+                "ax_role",
+                "bundle_id",
+                "id",
+                "is_editable",
+                "is_focused",
+                "recency_rank",
+                "window_title"
+            ]
+        );
+    }
+}

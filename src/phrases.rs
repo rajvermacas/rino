@@ -1,0 +1,381 @@
+//! Fuzzy phrase matching that leaves the surrounding text untouched.
+
+use crate::config::Config;
+use std::ops::Range;
+
+#[derive(Debug)]
+pub struct Word {
+    norm: String,
+    span: Range<usize>,
+}
+
+/// Splits on whitespace and punctuation. Apostrophes stay inside a word and
+/// other scripts pass through whole, so "it's" is one word and Hindi survives.
+pub fn words(text: &str) -> Vec<Word> {
+    let is_break = |c: char| {
+        c.is_whitespace()
+            || (c.is_ascii_punctuation() && c != '\'')
+            || matches!(c, '\u{2010}'..='\u{2018}' | '\u{201C}'..='\u{2027}' | '।' | '॥' | '¿' | '¡')
+    };
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if !is_break(c) {
+            start.get_or_insert(i);
+        } else if let Some(from) = start.take() {
+            let norm: String = text[from..i]
+                .chars()
+                .filter(|c| !matches!(c, '\'' | '’'))
+                .flat_map(char::to_lowercase)
+                .collect();
+            if !norm.is_empty() {
+                out.push(Word {
+                    norm,
+                    span: from..i,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn join(words: &[Word]) -> String {
+    words.iter().map(|w| w.norm.as_str()).collect()
+}
+
+/// How many leading (or trailing) words of `text` best match `phrase`, and how
+/// well. Words are compared joined, so "ship-it", "ship it" and "shipit" agree.
+fn best(text: &[Word], phrase: &str, from_end: bool) -> Option<(usize, f64)> {
+    let phrase = words(phrase);
+    let target = join(&phrase);
+    let n = phrase.len();
+    // The exact word count comes first, so it wins ties.
+    [n, n + 1, n.saturating_sub(1)]
+        .into_iter()
+        .filter(|&k| k > 0 && k <= text.len())
+        .map(|k| {
+            let part = if from_end {
+                &text[text.len() - k..]
+            } else {
+                &text[..k]
+            };
+            (k, strsim::normalized_levenshtein(&join(part), &target))
+        })
+        .fold(None, |best, next| match best {
+            Some((_, score)) if score >= next.1 => best,
+            _ => Some(next),
+        })
+}
+
+/// The text before `phrase` when `text` ends with it.
+pub fn strip_suffix<'a>(text: &'a str, phrase: &str, threshold: f64) -> Option<&'a str> {
+    let heard = words(text);
+    let (k, score) = best(&heard, phrase, true)?;
+    (score >= threshold).then(|| {
+        text[..heard[heard.len() - k].span.start]
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '-' | '–' | '—'))
+    })
+}
+
+fn after(text: &str, heard: &[Word], k: usize) -> String {
+    text[heard[k - 1].span.end..]
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || (c.is_ascii_punctuation() && !matches!(c, '/' | '"' | '(' | '`'))
+        })
+        .to_owned()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Wake {
+    pub alias: Option<String>,
+    /// What was said after the start phrase in the same breath.
+    pub rest: String,
+}
+
+/// Matches the start phrase, or its greeting followed by an alias: with
+/// "hey agent" configured, "hey cursor" also wakes and names the target.
+pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
+    let heard = words(text);
+    let plain = std::iter::once(&config.start_phrase)
+        .chain(&config.start_phrase_variants)
+        .map(|p| (p.clone(), None));
+    let greeting = greeting(config);
+    let aliased = config.aliases.iter().flat_map(|(name, alias)| {
+        alias
+            .spoken
+            .iter()
+            .map(|s| (format!("{greeting} {s}"), Some(name.clone())))
+    });
+    let (k, score, alias) = plain
+        .chain(aliased)
+        .filter_map(|(phrase, alias)| best(&heard, &phrase, false).map(|(k, s)| (k, s, alias)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (score >= config.match_threshold).then(|| Wake {
+        alias,
+        rest: after(text, &heard, k),
+    })
+}
+
+/// The start phrase without its last word.
+fn greeting(config: &Config) -> String {
+    let words = words(&config.start_phrase);
+    let last = words.last().map_or(0, |w| w.span.start);
+    config.start_phrase[..last].trim().to_owned()
+}
+
+/// Takes an alias off the front of a transcript. It must be addressed, as in
+/// "hey cursor ..." or "Cursor, ...", so that a sentence that merely starts
+/// with the word ("cursor blinks too fast") keeps it.
+pub fn split_alias(text: &str, config: &Config) -> (Option<String>, String) {
+    let heard = words(text);
+    if let Some(first) = heard.first() {
+        let addressed = text[first.span.end..].starts_with([',', ':']);
+        for (name, alias) in &config.aliases {
+            if addressed && alias.spoken.iter().any(|s| join(&words(s)) == first.norm) {
+                return (Some(name.clone()), after(text, &heard, 1));
+            }
+        }
+    }
+    match match_start(text, config) {
+        Some(wake) if wake.alias.is_some() => (wake.alias, wake.rest),
+        _ => (None, text.trim().to_owned()),
+    }
+}
+
+/// Ways to cut `text` into words about where to type it and the message itself:
+/// at each punctuation mark, or after each early word if there is none.
+pub fn instruction_splits(text: &str) -> Vec<(&str, &str)> {
+    let text = text.trim();
+    let heard = words(text);
+    let cuts: Vec<usize> = text
+        .char_indices()
+        .filter(|&(i, c)| {
+            let end = i + c.len_utf8();
+            matches!(c, '.' | '!' | '?' | ',' | ':' | ';' | '।')
+                && text[end..].starts_with(char::is_whitespace)
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .take(20)
+        .collect();
+    let mut splits = Vec::new();
+    if cuts.is_empty() {
+        let ends = heard.iter().map(|w| w.span.end);
+        splits.extend(ends.skip(1).take(13).map(|end| text.split_at(end)));
+    }
+    for cut in cuts {
+        let (before, after) = text.split_at(cut);
+        splits.push((before, after));
+        splits.push((after, before));
+    }
+    splits
+        .into_iter()
+        .map(|(instruction, message)| (instruction.trim(), message.trim()))
+        .filter(|(_, message)| !words(message).is_empty())
+        .collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Pin {
+    Set(String),
+    Clear,
+}
+
+/// "pin claude" and "unpin", when that is the whole dictation.
+pub fn pin_command(text: &str, config: &Config) -> Option<Pin> {
+    let heard = words(text);
+    let heard: Vec<&str> = heard.iter().map(|w| w.norm.as_str()).collect();
+    match heard[..] {
+        ["unpin"] => Some(Pin::Clear),
+        ["pin", spoken] => config
+            .aliases
+            .iter()
+            .find(|(_, a)| a.spoken.iter().any(|s| join(&words(s)) == spoken))
+            .map(|(name, _)| Pin::Set(name.clone())),
+        _ => None,
+    }
+}
+
+/// "two" or "number 2" as an index into the numbered candidates.
+pub fn choice(text: &str, count: usize) -> Option<usize> {
+    let heard = words(text);
+    let heard: Vec<&str> = heard.iter().map(|w| w.norm.as_str()).collect();
+    let (word, announced) = match heard[..] {
+        [word] => (word, false),
+        ["number" | "option", word] => (word, true),
+        _ => return None,
+    };
+    let n = match word {
+        "1" | "one" => 1,
+        "2" | "two" => 2,
+        "3" | "three" => 3,
+        "4" | "four" => 4,
+        "5" | "five" => 5,
+        // Alone, these are more likely a stray word than a number.
+        "won" if announced => 1,
+        "to" | "too" if announced => 2,
+        "for" if announced => 4,
+        _ => return None,
+    };
+    (n <= count).then(|| n - 1)
+}
+
+/// Drops control characters. `single_line` also joins lines, because a newline
+/// pasted into a terminal can run a half-finished command.
+pub fn clean_for_paste(text: &str, single_line: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.trim().chars() {
+        match c {
+            '\n' | '\r' if single_line => out.push(' '),
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        Config::parse("").unwrap()
+    }
+
+    #[test]
+    fn strips_stop_phrase_despite_drift() {
+        for (text, phrase, want) in [
+            ("Fix the bug. Ship it.", "ship it", "Fix the bug."),
+            ("Fix the bug, ship-it.", "ship it", "Fix the bug"),
+            ("Fix the bug SHIPIT!", "ship it", "Fix the bug"),
+            ("Fix it. Yeah, it’s done.", "yeah it's done", "Fix it."),
+            (
+                "login wala bug theek karo yeah its done",
+                "yeah it's done",
+                "login wala bug theek karo",
+            ),
+            (
+                "लॉगिन ठीक करो। yeah it's done",
+                "yeah it's done",
+                "लॉगिन ठीक करो।",
+            ),
+        ] {
+            assert_eq!(strip_suffix(text, phrase, 0.85), Some(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn keeps_text_that_only_resembles_a_phrase() {
+        assert_eq!(
+            strip_suffix("say yes it's done", "yeah it's done", 0.85),
+            None
+        );
+        assert_eq!(
+            strip_suffix("yeah it's done now", "yeah it's done", 0.85),
+            None
+        );
+        assert_eq!(strip_suffix("", "ship it", 0.85), None);
+        assert_eq!(strip_suffix("ship it", "ship it", 0.85), Some(""));
+    }
+
+    #[test]
+    fn start_phrase_keeps_the_rest_verbatim() {
+        let wake = match_start("Hey, agent! Fix the Login-Bug.", &config()).unwrap();
+        assert_eq!(wake.alias, None);
+        assert_eq!(wake.rest, "Fix the Login-Bug.");
+        for start in [
+            "Hey Rino.",
+            "Hey Rhino",
+            "Hey Reno",
+            "Hey Rina",
+            "Hey Reeno",
+            "Hey Rhyno",
+            "Hirino",
+            "Harino",
+            "Hey Jev",
+            "Hey Jeff,",
+            "Hey agents",
+        ] {
+            assert_eq!(match_start(start, &config()).unwrap().rest, "", "{start}");
+        }
+    }
+
+    #[test]
+    fn greeting_with_alias_wakes() {
+        let wake = match_start("Hey Cursor, naya test likho", &config()).unwrap();
+        assert_eq!(wake.alias.as_deref(), Some("cursor"));
+        assert_eq!(wake.rest, "naya test likho");
+        let wake = match_start("hey cloud", &config()).unwrap();
+        assert_eq!(wake.alias.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn ordinary_speech_does_not_wake() {
+        for text in [
+            "",
+            "hey",
+            "hey there",
+            "the agent said hello",
+            "I told my agent",
+            "the rhino carried it",
+            "Hey, you know",
+            "Hey, we know.",
+            "hearing",
+            "Marino",
+            "say hey agent",
+        ] {
+            assert_eq!(match_start(text, &config()), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn transcript_alias_must_be_addressed() {
+        let c = config();
+        assert_eq!(
+            split_alias("Slack, tell them I'm late", &c),
+            (Some("slack".into()), "tell them I'm late".into())
+        );
+        assert_eq!(
+            split_alias("hey cursor add a test", &c),
+            (Some("cursor".into()), "add a test".into())
+        );
+        for text in ["cursor blinks too fast", "Cloud costs are up"] {
+            assert_eq!(split_alias(text, &c), (None, text.into()));
+        }
+    }
+
+    #[test]
+    fn instruction_can_lead_or_trail() {
+        let splits = instruction_splits("Put it in VS Code, fix the bug.");
+        assert!(splits.contains(&("Put it in VS Code,", "fix the bug.")));
+        let splits = instruction_splits("Fix the bug. Send it to Slack.");
+        assert!(splits.contains(&("Send it to Slack.", "Fix the bug.")));
+        let splits = instruction_splits("put it in slack hello");
+        assert!(splits.contains(&("put it in slack", "hello")));
+        assert!(instruction_splits("hello").is_empty());
+        // Every cut must fall between characters.
+        instruction_splits("इसे VS Code में लिखो। बग ठीक करो");
+    }
+
+    #[test]
+    fn pin_and_choice_need_the_whole_utterance() {
+        let c = config();
+        assert_eq!(
+            pin_command("Pin Claude.", &c),
+            Some(Pin::Set("claude".into()))
+        );
+        assert_eq!(pin_command("unpin", &c), Some(Pin::Clear));
+        assert_eq!(pin_command("pin claude to the wall", &c), None);
+        assert_eq!(choice("Number two.", 3), Some(1));
+        assert_eq!(choice("number to", 3), Some(1));
+        assert_eq!(choice("to", 3), None);
+        assert_eq!(choice("four", 3), None);
+        assert_eq!(choice("two things", 3), None);
+    }
+
+    #[test]
+    fn paste_text_is_safe_for_terminals() {
+        assert_eq!(clean_for_paste("a\nb\u{1b}[31m\u{3} ", true), "a b[31m");
+        assert_eq!(clean_for_paste("a\nb", false), "a\nb");
+    }
+}

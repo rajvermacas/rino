@@ -1,0 +1,269 @@
+mod audio;
+mod config;
+mod hex;
+mod macos;
+mod phrases;
+mod pin;
+mod router;
+mod run;
+mod state;
+mod vad;
+mod wake;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand};
+use config::Config;
+use macos::{ax, hud, inject};
+use std::path::PathBuf;
+
+/// Hands-free dictation into any app, on top of Hex.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Config file [default: ~/Library/Application Support/rino/config.toml]
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Use the Jev model on this Mac instead of OpenRouter
+    #[arg(long, global = true)]
+    local: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Listen for the start phrase (the default)
+    Run,
+    /// Check the installed Hex and its settings
+    ProbeHex {
+        /// Also record one dictation; say something, then your stop phrase
+        #[arg(long)]
+        live: bool,
+    },
+    /// Print what the microphone hears and whether it would start a dictation
+    Listen,
+    /// List the windows and inputs a transcript could go to
+    ListTargets {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show where a transcript would go, without sending it
+    Route { text: String },
+    /// Paste text into a target from `list-targets`
+    Inject {
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        text: String,
+        /// Only say what would happen
+        #[arg(long)]
+        dry_run: bool,
+        /// Paste without pressing Return
+        #[arg(long)]
+        no_return: bool,
+    },
+    /// Always send to this alias
+    Pin { alias: String },
+    /// Stop sending to a pinned alias
+    Unpin,
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "rino=info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    let mut config = Config::load(cli.config)?;
+    if cli.local {
+        config.jev.use_local();
+    }
+    let command = cli.command.unwrap_or(Command::Run);
+    if matches!(command, Command::Run | Command::Route { .. }) && config.jev.enabled {
+        let key = &config.jev.api_key_env;
+        ensure!(
+            key.is_empty() || std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+            "Jev needs ${key}; use scripts/start.sh, which reads ../.env, or pass --local"
+        );
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    match command {
+        Command::Run => {
+            require_accessibility()?;
+            runtime.block_on(probe(&config))?;
+            // AppKit needs the main thread, so the loop gets its own.
+            std::thread::spawn(move || {
+                let result = run::App::new(config).and_then(|app| runtime.block_on(app.run()));
+                if let Err(e) = &result {
+                    tracing::error!("{e:#}");
+                }
+                std::process::exit(i32::from(result.is_err()));
+            });
+            hud::run_app();
+            Ok(())
+        }
+        Command::ProbeHex { live } => runtime.block_on(async {
+            probe(&config).await?;
+            let hex = hex::Hex::new(config.hex.clone())?;
+            hex.transcribe(&vec![0.0; audio::RATE]).await?;
+            println!("clip transcription works");
+            if live {
+                println!("recording: speak, then say your stop phrase");
+                println!("{:?}", hex.dictate().await?);
+            }
+            Ok(())
+        }),
+        Command::Listen => runtime.block_on(async {
+            let hex = hex::Hex::new(config.hex.clone())?;
+            let mut vad = vad::Silero::new()?;
+            let mut listener = wake::Listener::open(&config, &hex, &mut vad)?;
+            println!("listening; press Ctrl-C to stop");
+            loop {
+                let text = listener.hear().await?;
+                println!("{text:?} -> {:?}", phrases::match_start(&text, &config));
+            }
+        }),
+        Command::ListTargets { json } => {
+            require_accessibility()?;
+            let targets: Vec<_> = ax::scrape().into_iter().map(|t| t.info).collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&targets)?);
+            } else {
+                for t in targets {
+                    let editable = if t.is_editable { "editable" } else { "window" };
+                    let focus = if t.is_focused { "*" } else { " " };
+                    println!("{focus} {:<18} {editable:<9} {}", t.id, t.display());
+                }
+            }
+            Ok(())
+        }
+        Command::Route { text } => {
+            require_accessibility()?;
+            let handles = ax::scrape();
+            let targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
+            let (alias, text) = phrases::split_alias(&text, &config);
+            let decision = runtime.block_on(router::decide(
+                &config,
+                alias.as_deref(),
+                pin::current(&config)?.as_deref(),
+                &text,
+                &targets,
+            ))?;
+            let Some(decision) = decision else {
+                println!("no decision: would ask");
+                return Ok(());
+            };
+            let target = handles
+                .iter()
+                .find(|t| t.info.id == decision.target_id)
+                .map(ax::find_input)
+                .context("the target is gone")?
+                .info;
+            let verdict = if router::is_sure(&config, &decision, &target) {
+                "would send"
+            } else {
+                "would ask"
+            };
+            println!(
+                "{verdict}: {} ({}, {:.2})",
+                target.display(),
+                decision.reason,
+                decision.confidence
+            );
+            println!("text: {:?}", decision.message.unwrap_or(text));
+            Ok(())
+        }
+        Command::Inject {
+            target,
+            text,
+            dry_run,
+            no_return,
+        } => {
+            require_accessibility()?;
+            let target = ax::scrape()
+                .into_iter()
+                .find(|t| t.info.id == target)
+                .context("no such target; its title may have changed, so list them again")?;
+            let bundle = &target.info.bundle_id;
+            let text = phrases::clean_for_paste(&text, ax::runs_commands(&target.info));
+            let options = inject::Options {
+                press_return: config.press_return && !no_return,
+                submit_delay: config.submit_delay(bundle),
+                restore_delay: config.restore_clipboard_delay(bundle),
+            };
+            if dry_run {
+                println!(
+                    "would paste {text:?} into {} (editable: {}), {} Return",
+                    target.info.display(),
+                    target.info.is_editable,
+                    if options.press_return {
+                        "then press"
+                    } else {
+                        "without"
+                    },
+                );
+                return Ok(());
+            }
+            println!("{:?}", inject::send(&target, &text, &options)?);
+            Ok(())
+        }
+        Command::Pin { alias } => {
+            ensure!(
+                config.aliases.contains_key(&alias),
+                "no alias {alias:?} in the config"
+            );
+            pin::set(&alias)
+        }
+        Command::Unpin => pin::set(""),
+    }
+}
+
+fn require_accessibility() -> Result<()> {
+    ensure!(
+        ax::is_trusted(),
+        "Accessibility is off for this app. Turn it on in System Settings > Privacy & Security > \
+         Accessibility, for your terminal if you started rino there"
+    );
+    Ok(())
+}
+
+/// Prints what matters about Hex, and refuses a setup that can't finish.
+async fn probe(config: &Config) -> Result<()> {
+    let health = hex::Hex::new(config.hex.clone())?.health().await?;
+    println!(
+        "Hex {} is {}, model {} ({})",
+        health.version,
+        health.state,
+        health.model,
+        if health.streams {
+            "streams"
+        } else {
+            "doesn't stream"
+        },
+    );
+    ensure!(health.ready, "Hex is missing a permission or its model");
+    let same = health
+        .stop_phrase
+        .as_deref()
+        .is_some_and(|phrase| phrases::strip_suffix(phrase, &config.stop_phrase, 1.0) == Some(""));
+    match (&health.stop_phrase, health.streams) {
+        (Some(phrase), true) if same => println!("Hex stops on {phrase:?}"),
+        _ if config.listen_during_capture => {
+            println!("rino will stop Hex on {:?}", config.stop_phrase);
+        }
+        (Some(phrase), true) => bail!(
+            "Hex stops on {phrase:?} but stop_phrase is {:?}; make them the same",
+            config.stop_phrase
+        ),
+        _ => bail!(
+            "Hex can't stop by voice: its stop phrase is off or its model doesn't stream. \
+             Change that in Hex, or set listen_during_capture = true"
+        ),
+    }
+    Ok(())
+}

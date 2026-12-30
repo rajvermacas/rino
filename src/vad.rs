@@ -1,0 +1,186 @@
+//! Finds stretches of speech, so only those are ever transcribed.
+
+use crate::{audio::RATE, config::VadConfig};
+use anyhow::{Result, anyhow};
+use ort::{environment::Environment, session::Session, value::Tensor};
+use std::collections::VecDeque;
+
+/// Silero reads 32 ms at a time, preceded by the last 4 ms of the frame before.
+pub const FRAME: usize = 512;
+const CONTEXT: usize = 64;
+const MODEL: &[u8] = include_bytes!("../assets/silero_vad.onnx");
+
+pub struct Silero {
+    session: Session,
+    state: Vec<f32>,
+    context: Vec<f32>,
+}
+
+impl Silero {
+    pub fn new() -> Result<Self> {
+        let env = ort::init().with_telemetry(false).build()?;
+        Self::with_env(&env)
+    }
+
+    fn with_env(env: &Environment) -> Result<Self> {
+        let session = Session::builder(env)?
+            .with_intra_threads(1)
+            // This error carries the builder, which can't cross threads.
+            .map_err(|e| anyhow!("{e}"))?
+            .commit_from_memory(MODEL)?;
+        Ok(Self {
+            session,
+            state: vec![0.0; 256],
+            context: vec![0.0; CONTEXT],
+        })
+    }
+
+    /// How likely this frame is speech, 0.0 to 1.0.
+    pub fn score(&mut self, frame: &[f32]) -> Result<f32> {
+        let input = [&self.context[..], frame].concat();
+        self.context = frame[FRAME - CONTEXT..].to_vec();
+        let outputs = self.session.run(ort::inputs![
+            "input" => Tensor::from_array(([1, CONTEXT + FRAME], input))?,
+            "state" => Tensor::from_array(([2usize, 1, 128], self.state.clone()))?,
+            "sr" => Tensor::from_array(([1usize], vec![RATE as i64]))?,
+        ])?;
+        self.state = outputs["stateN"].try_extract_tensor::<f32>()?.1.to_vec();
+        Ok(outputs["output"].try_extract_tensor::<f32>()?.1[0])
+    }
+}
+
+/// Turns frame scores into utterances.
+pub struct Segmenter {
+    threshold: f32,
+    silence_frames: usize,
+    preroll_frames: usize,
+    preroll: VecDeque<Vec<f32>>,
+    speech: Option<Speech>,
+}
+
+struct Speech {
+    audio: Vec<f32>,
+    voiced: usize,
+    quiet: usize,
+    ignored: bool,
+}
+
+/// Shorter bursts are clicks and coughs, not words.
+const MIN_VOICED: usize = 5;
+/// A single utterance held in memory: 30 seconds.
+const MAX_AUDIO: usize = RATE * 30;
+
+fn frames(ms: u64) -> usize {
+    (ms as usize * RATE / 1000).div_ceil(FRAME)
+}
+
+impl Segmenter {
+    pub fn new(config: &VadConfig) -> Self {
+        Self {
+            threshold: config.threshold,
+            silence_frames: frames(config.silence_ms).max(1),
+            preroll_frames: frames(config.preroll_ms),
+            preroll: VecDeque::new(),
+            speech: None,
+        }
+    }
+
+    /// Adds a frame. Returns the whole utterance once it has ended.
+    pub fn push(&mut self, frame: &[f32], score: f32) -> Option<Vec<f32>> {
+        // Ending needs a lower score than starting, so soft syllables don't cut.
+        let voiced = score >= self.threshold;
+        let quiet = score < self.threshold - 0.15;
+        let Some(speech) = &mut self.speech else {
+            self.preroll.push_back(frame.to_vec());
+            if voiced {
+                self.speech = Some(Speech {
+                    audio: self.preroll.drain(..).flatten().collect(),
+                    voiced: 1,
+                    quiet: 0,
+                    ignored: false,
+                });
+            } else if self.preroll.len() > self.preroll_frames {
+                self.preroll.pop_front();
+            }
+            return None;
+        };
+        if !speech.ignored {
+            speech.audio.extend(frame);
+        }
+        speech.voiced += usize::from(voiced);
+        speech.quiet = if quiet { speech.quiet + 1 } else { 0 };
+        if speech.quiet < self.silence_frames && speech.audio.len() < MAX_AUDIO {
+            return None;
+        }
+        let speech = self.speech.take()?;
+        (!speech.ignored && speech.voiced >= MIN_VOICED).then_some(speech.audio)
+    }
+
+    /// The utterance in progress, if it isn't being ignored.
+    pub fn current(&self) -> Option<&[f32]> {
+        let speech = self.speech.as_ref().filter(|s| !s.ignored)?;
+        Some(&speech.audio)
+    }
+
+    /// Drops the utterance in progress, including what is still to come.
+    pub fn ignore_current(&mut self) {
+        if let Some(speech) = &mut self.speech {
+            speech.ignored = true;
+            speech.audio = Vec::new();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segmenter() -> Segmenter {
+        Segmenter::new(&VadConfig {
+            threshold: 0.5,
+            silence_ms: 96, // 3 frames
+            preroll_ms: 64, // 2 frames
+        })
+    }
+
+    fn feed(s: &mut Segmenter, scores: &[f32]) -> Vec<usize> {
+        scores
+            .iter()
+            .filter_map(|&p| s.push(&[p; FRAME], p))
+            .map(|audio| audio.len() / FRAME)
+            .collect()
+    }
+
+    #[test]
+    fn utterance_has_preroll_and_ends_after_silence() {
+        let scores = [[0.0; 9].as_slice(), &[0.9; 6], &[0.0; 3]].concat();
+        assert_eq!(feed(&mut segmenter(), &scores), [2 + 6 + 3]);
+    }
+
+    #[test]
+    fn short_noise_is_dropped_and_dips_do_not_cut() {
+        let mut s = segmenter();
+        assert!(feed(&mut s, &[0.9, 0.9, 0.0, 0.0, 0.0]).is_empty());
+        let dip = [0.9, 0.9, 0.9, 0.0, 0.0, 0.9, 0.9, 0.0, 0.0, 0.0];
+        assert_eq!(feed(&mut s, &dip).len(), 1);
+    }
+
+    #[test]
+    fn ignored_speech_is_not_returned_but_the_next_is() {
+        let mut s = segmenter();
+        feed(&mut s, &[0.9; 6]);
+        s.ignore_current();
+        assert!(s.current().is_none());
+        assert!(feed(&mut s, &[0.9, 0.0, 0.0, 0.0]).is_empty());
+        let next = [[0.9; 6].as_slice(), &[0.0; 3]].concat();
+        assert_eq!(feed(&mut s, &next).len(), 1);
+    }
+
+    #[test]
+    fn silero_ignores_silence() {
+        let mut vad = Silero::new().unwrap();
+        for _ in 0..20 {
+            assert!(vad.score(&[0.0; FRAME]).unwrap() < 0.2);
+        }
+    }
+}
