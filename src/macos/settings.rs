@@ -1,6 +1,7 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
 use crate::setup;
+use anyhow::anyhow;
 use dispatch2::DispatchQueue;
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -10,8 +11,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem,
-    NSSecureTextField, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength,
-    NSWindow, NSWindowStyleMask,
+    NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{cell::RefCell, sync::OnceLock};
@@ -25,7 +26,8 @@ static KEY_NAME: OnceLock<String> = OnceLock::new();
 
 struct Settings {
     window: Retained<NSWindow>,
-    key: Retained<NSSecureTextField>,
+    /// Shows the saved key, masked, until another is typed over it.
+    key: Retained<NSTextField>,
     status: Retained<NSTextField>,
     /// Buttons and menus do not keep their target alive.
     _target: Retained<Actions>,
@@ -141,10 +143,10 @@ pub fn open() {
         let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
         SETTINGS.with_borrow(|settings| {
             if let Some(settings) = settings {
-                settings.show_whether_saved();
                 #[allow(deprecated)]
                 NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
                 settings.window.makeKeyAndOrderFront(None);
+                settings.show_key();
             }
         });
     });
@@ -155,11 +157,20 @@ fn save() {
         let (Some(settings), Some(name)) = (settings, KEY_NAME.get()) else {
             return;
         };
-        let key = settings.key.stringValue().to_string();
-        match setup::save_api_key(name, key.trim()) {
+        let typed = settings.key.stringValue().to_string();
+        let typed = typed.trim();
+        let is_unchanged = setup::api_key(name).is_some_and(|key| masked(&key) == typed);
+        let saved = if is_unchanged {
+            Ok(())
+        } else if typed.contains('*') {
+            Err(anyhow!("replace the whole key, not part of it"))
+        } else {
+            setup::save_api_key(name, typed)
+        };
+        match saved {
             Ok(()) => {
-                settings.key.setStringValue(&NSString::new());
-                settings.show_whether_saved();
+                settings.show_key();
+                settings.say("Saved.", &NSColor::secondaryLabelColor());
             }
             Err(e) => settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor()),
         }
@@ -200,7 +211,8 @@ impl Settings {
         note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         note.setTextColor(Some(&NSColor::secondaryLabelColor()));
         note.setFrame(rect(PAD, 112.0, inner, 18.0));
-        let key = NSSecureTextField::new(main);
+        let key = NSTextField::textFieldWithString(&NSString::new(), main);
+        key.setPlaceholderString(Some(&NSString::from_str("Paste your key here")));
         key.setFrame(rect(PAD, 74.0, inner, 24.0));
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -243,20 +255,14 @@ impl Settings {
         }
     }
 
-    fn show_whether_saved(&self) {
+    fn show_key(&self) {
         let saved = KEY_NAME.get().and_then(|name| setup::api_key(name));
-        let hint = "Paste your key here";
-        let (text, colour) = match &saved {
-            Some(key) => (
-                format!("Saved key: {}", masked(key)),
-                NSColor::systemGreenColor(),
-            ),
-            None => ("No key yet.".to_owned(), NSColor::systemOrangeColor()),
-        };
-        let hint = saved.map_or(hint, |_| "Paste a new key to replace it");
-        self.key
-            .setPlaceholderString(Some(&NSString::from_str(hint)));
-        self.say(&text, &colour);
+        let text = saved.map_or(String::new(), |key| masked(&key));
+        self.key.setStringValue(&NSString::from_str(&text));
+        // All selected, so that pasting replaces it.
+        // SAFETY: any sender is allowed, and none is given.
+        unsafe { self.key.selectText(None) };
+        self.say("", &NSColor::secondaryLabelColor());
     }
 
     fn say(&self, text: &str, colour: &NSColor) {
