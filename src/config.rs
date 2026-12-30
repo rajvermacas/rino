@@ -10,6 +10,7 @@ const DEFAULTS: &str = include_str!("../config.example.toml");
 pub struct Config {
     pub start_phrase: String,
     pub start_phrase_variants: Vec<String>,
+    pub start_phrase_alone: Vec<String>,
     /// What Hex writes when this user says the name, saved by `rino learn`.
     #[serde(skip)]
     pub learned: Vec<String>,

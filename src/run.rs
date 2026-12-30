@@ -93,8 +93,8 @@ impl App {
 
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
-        tracing::info!("say {:?} to start", self.config.start_phrase);
         loop {
+            tracing::info!("listening: say {:?} to start", self.config.start_phrase);
             // The listener is dropped here, which releases the microphone.
             let wake = match Listener::open(&self.config, &self.hex, &mut vad) {
                 Ok(mut listener) => listener.wait_for_start().await,

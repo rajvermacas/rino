@@ -96,9 +96,10 @@ pub struct Wake {
 /// "hey agent" configured, "hey cursor" also wakes and names the target.
 pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
     let heard = words(text);
-    // Learned phrases can be ordinary words, so they must be all that was said.
+    // These can be ordinary words, so they must be all that was said.
     let whole = join(&heard);
-    if config.learned.iter().any(|p| join(&words(p)) == whole) {
+    let mut alone = config.start_phrase_alone.iter().chain(&config.learned);
+    if !whole.is_empty() && alone.any(|p| join(&words(p)) == whole) {
         return Some(Wake {
             alias: None,
             rest: String::new(),
@@ -331,7 +332,7 @@ mod tests {
             "Rain",
             "Dino",
             "I saw a rhino",
-            "We know",
+            "We know the way",
             "Reload it",
             "Remove it",
         ] {
@@ -342,10 +343,18 @@ mod tests {
     #[test]
     fn learned_phrases_match_only_as_the_whole_utterance() {
         let mut c = config();
-        assert_eq!(match_start("We know.", &c), None);
-        c.learned = vec!["We know.".into()];
-        assert_eq!(match_start("we know", &c).unwrap().rest, "");
-        assert_eq!(match_start("We know the answer", &c), None);
+        assert_eq!(match_start("Reload.", &c), None);
+        c.learned = vec!["Reload.".into(), String::new()];
+        for text in ["reload", "Here I know.", "Hey, you know"] {
+            assert_eq!(match_start(text, &c).unwrap().rest, "", "{text}");
+        }
+        for text in [
+            "Reload the page",
+            "Here I know the way",
+            "Hey, you know what",
+        ] {
+            assert_eq!(match_start(text, &c), None, "{text}");
+        }
         assert_eq!(match_start("", &c), None);
     }
 
@@ -385,8 +394,6 @@ mod tests {
             "the agent said hello",
             "I told my agent",
             "the rhino carried it",
-            "Hey, you know",
-            "Hey, we know.",
             "hearing",
             "Marino",
             "say hey agent",

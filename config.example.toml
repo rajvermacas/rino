@@ -12,6 +12,12 @@ start_phrase_variants = [
     "hey rhino", "hey rhyno", "hey reeno", "hey reno", "hi rino", "ha rino",
     "hey agent", "hey jev", "hey jeff", "hey jeb",
 ]
+# Ordinary words that Hex writes when it mishears the name. These start a
+# dictation only when they are all that was said. `rino learn` adds your own.
+start_phrase_alone = [
+    "here i know", "here we know", "hey you know", "hey we know", "hey i know",
+    "here you know", "pay rhino", "we know", "why no",
+]
 # Must match Hex's own stop phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah it's done"
 # Said just before the stop phrase, this throws the dictation away.
