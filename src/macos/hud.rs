@@ -26,7 +26,7 @@ use std::{
 
 const WIDTH: f64 = 384.0;
 /// The width when there is no text to show.
-const PILL: f64 = 190.0;
+const PILL: f64 = 220.0;
 const BUTTON: f64 = 48.0;
 const GEAR: f64 = 26.0;
 const PAD: f64 = 14.0;
@@ -43,6 +43,7 @@ const MUTE: isize = -3;
 const SEND: isize = -4;
 const COPY: isize = -5;
 const SETTINGS: isize = -6;
+const QUIT: isize = -7;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -96,6 +97,7 @@ define_class!(
                     MUTED.fetch_xor(true, Ordering::Relaxed);
                 }
                 SETTINGS => settings::open(),
+                QUIT => NSApplication::sharedApplication(self.mtm()).terminate(None),
                 COPY => {
                     if copy_text() {
                         sender.setTitle(&NSString::from_str("Copied"));
@@ -266,6 +268,11 @@ impl Panel {
             )
         };
         button.setTag(tag);
+        match tag {
+            SETTINGS => button.setToolTip(Some(&NSString::from_str("Settings"))),
+            QUIT => button.setToolTip(Some(&NSString::from_str("Quit Rino"))),
+            _ => {}
+        }
         button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         button
@@ -365,6 +372,14 @@ impl Panel {
             "Copy"
         };
         for (label, tag) in [
+            (
+                if is_pill && !view.mute.is_empty() {
+                    "✕"
+                } else {
+                    ""
+                },
+                QUIT,
+            ),
             (send, SEND),
             (view.cancel, CANCEL),
             (copy, COPY),
@@ -380,7 +395,11 @@ impl Panel {
         ] {
             if !label.is_empty() {
                 let button = self.button(main, label, tag);
-                let width = if tag == SETTINGS { GEAR } else { BUTTON };
+                let width = if matches!(tag, SETTINGS | QUIT) {
+                    GEAR
+                } else {
+                    BUTTON
+                };
                 right -= width;
                 button.setFrame(rect(right, header - 1.0, width, HEADER));
                 content.addSubview(&button);

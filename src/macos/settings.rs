@@ -105,7 +105,11 @@ fn add_edit_menu(main: MainThreadMarker) {
     holder.setSubmenu(Some(&edit));
     let bar = NSMenu::new(main);
     // The first menu is the app's own, whatever it holds.
-    bar.addItem(&item(main, "Rino", None, "", None));
+    let app = NSMenu::new(main);
+    app.addItem(&item(main, "Quit Rino", Some(sel!(terminate:)), "q", None));
+    let holder_of_app = item(main, "Rino", None, "", None);
+    holder_of_app.setSubmenu(Some(&app));
+    bar.addItem(&holder_of_app);
     bar.addItem(&holder);
     NSApplication::sharedApplication(main).setMainMenu(Some(&bar));
 }
@@ -200,7 +204,7 @@ impl Settings {
         key.setFrame(rect(PAD, 74.0, inner, 24.0));
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        status.setFrame(rect(PAD, 24.0, inner - 90.0, 18.0));
+        status.setFrame(rect(PAD, 50.0, inner, 18.0));
         // SAFETY: the target implements the action and is kept in `Settings`.
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -211,8 +215,19 @@ impl Settings {
             )
         };
         button.setKeyEquivalent(&NSString::from_str("\r"));
-        button.setFrame(rect(WIDTH - PAD - 80.0, 16.0, 80.0, 32.0));
+        button.setFrame(rect(WIDTH - PAD - 80.0, 12.0, 80.0, 32.0));
+        // SAFETY: with no target, the action goes to the application, which has it.
+        let quit = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Quit Rino"),
+                None,
+                Some(sel!(terminate:)),
+                main,
+            )
+        };
+        quit.setFrame(rect(PAD, 12.0, 100.0, 32.0));
         if let Some(content) = window.contentView() {
+            content.addSubview(&quit);
             content.addSubview(&title);
             content.addSubview(&note);
             content.addSubview(&key);
@@ -229,23 +244,19 @@ impl Settings {
     }
 
     fn show_whether_saved(&self) {
-        let is_saved = KEY_NAME.get().is_some_and(|n| setup::api_key(n).is_some());
-        let (text, colour, hint) = if is_saved {
-            (
-                "A key is saved.",
+        let saved = KEY_NAME.get().and_then(|name| setup::api_key(name));
+        let hint = "Paste your key here";
+        let (text, colour) = match &saved {
+            Some(key) => (
+                format!("Saved key: {}", masked(key)),
                 NSColor::systemGreenColor(),
-                "Paste a new key to replace it",
-            )
-        } else {
-            (
-                "No key yet.",
-                NSColor::systemOrangeColor(),
-                "Paste your key here",
-            )
+            ),
+            None => ("No key yet.".to_owned(), NSColor::systemOrangeColor()),
         };
+        let hint = saved.map_or(hint, |_| "Paste a new key to replace it");
         self.key
             .setPlaceholderString(Some(&NSString::from_str(hint)));
-        self.say(text, &colour);
+        self.say(&text, &colour);
     }
 
     fn say(&self, text: &str, colour: &NSColor) {
@@ -254,6 +265,26 @@ impl Settings {
     }
 }
 
+/// Enough of the key to recognise it by. The number of asterisks says nothing
+/// about its length.
+fn masked(key: &str) -> String {
+    let shown = (key.chars().count() / 4).min(12);
+    let start: String = key.chars().take(shown).collect();
+    start + &"*".repeat(12)
+}
+
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::masked;
+
+    #[test]
+    fn a_masked_key_shows_only_its_start() {
+        let key = format!("sk-or-v1-abc{}", "d".repeat(60));
+        assert_eq!(masked(&key), "sk-or-v1-abc************");
+        assert_eq!(masked("short-key"), "sh************");
+    }
 }
