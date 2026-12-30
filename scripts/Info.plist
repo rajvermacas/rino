@@ -4,6 +4,7 @@
 <key>CFBundleIdentifier</key><string>local.rino</string>
 <key>CFBundleName</key><string>Rino</string>
 <key>CFBundleExecutable</key><string>rino</string>
+<key>CFBundleIconFile</key><string>Rino</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
