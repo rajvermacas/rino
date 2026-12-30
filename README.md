@@ -51,7 +51,8 @@ with `RINO_SIGN_IDENTITY="its name" scripts/bundle.sh`.
 
 Audio stays on this Mac. While Rino waits, each stretch of speech is transcribed
 by Hex to check for the start phrase; Hex keeps no history of those clips, and
-Rino doesn't store or log what was said.
+Rino doesn't store or log what was said, unless you set `RUST_LOG=rino=debug` to
+see what it heard instead of its name.
 
 Each finished dictation is sent to OpenRouter with the app names and window titles
 of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, or

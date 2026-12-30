@@ -3,10 +3,12 @@
 
 start_phrase = "hey rino"
 # Other phrases that also start a dictation, including ways Hex may mishear
-# yours (`rino listen` shows what it hears).
+# yours. To see what it hears: RUST_LOG=rino=debug scripts/start.sh
 start_phrase_variants = [
     # The name alone. Words this short must match exactly, so list each spelling.
     "rino", "rhino", "reno", "reeno", "rhyno", "rieno",
+    # What Hex often writes instead when it hears only that one word.
+    "renault", "renew", "rena", "rina", "renal", "rinal", "remo", "relo", "rinner",
     "hey rhino", "hey rhyno", "hey reeno", "hey reno", "hi rino", "ha rino",
     "hey agent", "hey jev", "hey jeff", "hey jeb",
 ]

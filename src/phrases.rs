@@ -302,11 +302,21 @@ mod tests {
 
     #[test]
     fn name_alone_wakes_only_when_it_comes_first() {
-        for name in ["Rino", "Rhino", "Reno", "Reeno", "Rhyno", "Rieno"] {
+        for name in [
+            "Rino", "Rhino", "Reno", "Reeno", "Rhyno", "Rieno", "Renault", "Renew",
+        ] {
             let wake = match_start(&format!("{name}, fix the bug."), &config());
             assert_eq!(wake.unwrap().rest, "fix the bug.", "{name}");
         }
-        for text in ["Renovate the kitchen", "Rain", "Dino", "I saw a rhino"] {
+        for text in [
+            "Renovate the kitchen",
+            "Rain",
+            "Dino",
+            "I saw a rhino",
+            "We know",
+            "Reload it",
+            "Remove it",
+        ] {
             assert_eq!(match_start(text, &config()), None, "{text}");
         }
     }

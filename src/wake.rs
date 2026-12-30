@@ -86,6 +86,7 @@ impl<'a> Listener<'a> {
                 if let Some(wake) = phrases::match_start(&text, self.config) {
                     return Ok(wake);
                 }
+                tracing::debug!("not a start phrase: {text:?}");
             }
             match self.segmenter.current() {
                 Some(audio) if !checked && audio.len() >= EARLY_CHECK => {
