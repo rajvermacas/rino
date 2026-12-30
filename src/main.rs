@@ -7,6 +7,7 @@ mod pin;
 mod router;
 mod run;
 mod state;
+mod tiny;
 mod vad;
 mod wake;
 

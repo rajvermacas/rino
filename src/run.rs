@@ -12,8 +12,9 @@ use crate::{
     phrases::{self, Pin, Wake},
     pin, router,
     state::{Event, State},
+    tiny::Tiny,
     vad::Silero,
-    wake::Listener,
+    wake::{self, Listener},
 };
 use anyhow::{Result, bail};
 use std::{process::Stdio, time::Duration};
@@ -107,6 +108,10 @@ impl App {
 
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
+        let tiny = Tiny::new(vec![
+            self.config.stop_phrase.clone(),
+            self.config.abort_phrase.clone(),
+        ])?;
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
@@ -121,7 +126,10 @@ impl App {
                 Ok(mut listener) if self.config.require_start_phrase => {
                     listener.wait_for_start().await.map(Some)
                 }
-                Ok(mut listener) => listener.wait_for_message().await,
+                Ok(mut listener) => listener.wait_for_message(&tiny).await.map(|m| match m {
+                    wake::Message::Finished(wake) => Some(wake),
+                    wake::Message::Aborted => None,
+                }),
                 Err(e) => Err(e),
             };
             let wake = match wake {

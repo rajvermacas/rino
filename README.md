@@ -3,12 +3,14 @@
 Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomalyco/hex).
 
     scripts/bundle.sh   # build
-    target/release/rino learn   # say "Rino" ten times, so it knows your voice
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Say **"Rino"** or **"Hey Rino"**, wait for the chime, dictate, and finish with Hex's stop
-phrase (**"yeah it's done"**). Rino shows where the text is going, pastes it
-and presses Return.
+Just talk, then say **"yeah it's done"**. Rino shows the text and where it is going
+for 2.5 seconds, then pastes it and presses Return. Say "cancel" to stop it.
+
+A message is everything said since the last 10 seconds of silence, up to 3 minutes.
+Speech that isn't followed by the stop phrase is dropped. To start with "Hey Rino"
+instead, set `require_start_phrase = true`; `rino learn` then adapts it to your voice.
 
 | Say | Effect |
 |---|---|
@@ -51,12 +53,18 @@ with `RINO_SIGN_IDENTITY="its name" scripts/bundle.sh`.
 
 ## Privacy
 
-Audio stays on this Mac. While Rino waits, each stretch of speech is transcribed
-by Hex to check for the start phrase; Hex keeps no history of those clips, and
-Rino doesn't store or log what was said, unless you set `RUST_LOG=rino=debug` to
-see what it heard instead of its name. `rino learn` saves the text of how your
-"Rino" was heard, never audio.
+Audio stays on this Mac and is never written to disk. While Rino listens, it keeps
+up to 3 minutes of recent speech in memory and checks it with TinyASR, a small model
+inside Rino. Only when that seems to end with the stop or cancel phrase does Hex
+transcribe it. With `require_start_phrase`, Hex checks each stretch of speech instead.
 
 Each finished dictation is sent to OpenRouter with the app names and window titles
 of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, or
 turn Jev off.
+
+## Third-party code
+
+`vendor/tinyasr` is [TinyASR](https://github.com/dkaraush/tinyasr) at commit c2e03f2,
+and `assets/tinyasr-en.tzf` is its English model, both under Apache 2.0. The version
+on crates.io can't favour expected phrases, which Rino needs.
+`assets/silero_vad.onnx` is [Silero VAD](https://github.com/snakers4/silero-vad), MIT.

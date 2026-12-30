@@ -5,6 +5,7 @@ use crate::{
     config::Config,
     hex::Hex,
     phrases::{self, Wake},
+    tiny::Tiny,
     vad::{FRAME, Segmenter, Silero},
 };
 use anyhow::Result;
@@ -15,52 +16,43 @@ use std::time::{Duration, Instant};
 const EARLY_CHECK: usize = RATE * 2;
 const POLL: Duration = Duration::from_millis(30);
 
+/// TinyASR writes "here it's done" for "yeah it's done", so a loose match is
+/// enough to ask Hex, which then has to match properly.
+const LOOSE_MATCH: f64 = 0.6;
+
 /// What has been said since the last long silence, kept only in memory.
 #[derive(Default)]
 struct Draft {
-    parts: Vec<(Vec<f32>, String)>,
-}
-
-#[derive(Debug, PartialEq)]
-enum Said {
-    More,
-    Finished,
-    Aborted,
+    clips: Vec<Vec<f32>>,
 }
 
 impl Draft {
-    fn add(&mut self, audio: Vec<f32>, text: String, config: &Config) -> Said {
-        let ends_with =
-            |phrase| phrases::strip_suffix(&text, phrase, config.match_threshold).is_some();
-        let said = if ends_with(&config.stop_phrase) {
-            Said::Finished
-        } else if ends_with(&config.abort_phrase) {
-            Said::Aborted
-        } else {
-            Said::More
-        };
-        self.parts.push((audio, text));
-        // Someone may talk all day without the stop phrase: keep the newest.
-        let limit = config.max_capture_seconds as usize * RATE;
-        let mut total: usize = self.parts.iter().map(|(audio, _)| audio.len()).sum();
-        while total > limit && self.parts.len() > 1 {
-            total -= self.parts.remove(0).0.len();
+    /// Someone may talk all day without the stop phrase, so only the newest
+    /// `max_seconds` are kept.
+    fn add(&mut self, clip: Vec<f32>, max_seconds: u64) {
+        self.clips.push(clip);
+        let mut total: usize = self.clips.iter().map(Vec::len).sum();
+        while total > max_seconds as usize * RATE && self.clips.len() > 1 {
+            total -= self.clips.remove(0).len();
         }
-        said
     }
+}
 
-    fn audio(&self) -> Vec<f32> {
-        self.parts
-            .iter()
-            .flat_map(|(audio, _)| audio)
-            .copied()
-            .collect()
-    }
+fn ends_with(text: &str, phrase: &str, threshold: f64) -> bool {
+    phrases::strip_suffix(text, phrase, threshold).is_some()
+}
 
-    fn text(&self) -> String {
-        let texts: Vec<_> = self.parts.iter().map(|(_, text)| text.trim()).collect();
-        texts.join(" ")
-    }
+/// Whether a rough transcript might end with the stop or abort phrase.
+fn may_be_finished(text: &str, config: &Config) -> bool {
+    ends_with(text, &config.stop_phrase, LOOSE_MATCH)
+        || ends_with(text, &config.abort_phrase, LOOSE_MATCH)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Message {
+    /// Everything said, with the stop phrase still on the end.
+    Finished(Wake),
+    Aborted,
 }
 
 /// Holds the microphone open for as long as it exists.
@@ -124,9 +116,8 @@ impl<'a> Listener<'a> {
         Ok(None)
     }
 
-    /// Waits for the stop phrase and returns all that was said before it, with
-    /// the phrase still on the end. `None` when the abort phrase dropped it.
-    pub async fn wait_for_message(&mut self) -> Result<Option<Wake>> {
+    /// Waits for the stop phrase and returns all that was said before it.
+    pub async fn wait_for_message(&mut self, tiny: &Tiny) -> Result<Message> {
         let gap = Duration::from_secs(self.config.message_gap_seconds);
         let mut draft = Draft::default();
         let mut last_speech = Instant::now();
@@ -143,33 +134,49 @@ impl<'a> Listener<'a> {
                 is_hex_dictating = self.hex.is_dictating().await?;
             }
             was_speaking = is_speaking;
-            if let Some(audio) = utterance {
+            if let Some(clip) = utterance {
                 last_speech = Instant::now();
                 if is_hex_dictating || self.hex.is_dictating().await? {
                     draft = Draft::default();
                     continue;
                 }
-                let text = self.hex.transcribe(&audio).await?;
-                match draft.add(audio, text, self.config) {
-                    Said::More => {}
-                    Said::Aborted => return Ok(None),
-                    Said::Finished => return self.finish(&draft).await.map(Some),
+                let rough = tiny.transcribe(&clip)?;
+                draft.add(clip, self.config.max_capture_seconds);
+                if may_be_finished(&rough, self.config)
+                    && let Some(message) = self.confirm(&draft).await?
+                {
+                    return Ok(message);
                 }
             }
             tokio::time::sleep(POLL).await;
         }
     }
 
-    /// Hex does better with the whole message than with its pieces, unless it
-    /// then loses the stop phrase.
-    async fn finish(&self, draft: &Draft) -> Result<Wake> {
-        let whole = self.hex.transcribe(&draft.audio()).await?;
-        let stop = &self.config.stop_phrase;
-        let has_stop = phrases::strip_suffix(&whole, stop, self.config.match_threshold).is_some();
-        let text = if has_stop { whole } else { draft.text() };
-        Ok(phrases::match_start(&text, self.config).unwrap_or(Wake {
-            alias: None,
-            rest: text,
+    /// Has Hex transcribe the draft. `None` when it isn't finished after all.
+    async fn confirm(&self, draft: &Draft) -> Result<Option<Message>> {
+        let config = self.config;
+        let is_stop = |text: &str| ends_with(text, &config.stop_phrase, config.match_threshold);
+        let is_abort = |text: &str| ends_with(text, &config.abort_phrase, config.match_threshold);
+        let mut text = self.hex.transcribe(&draft.clips.concat()).await?;
+        if !is_stop(&text)
+            && !is_abort(&text)
+            && let Some((last, earlier)) = draft.clips.split_last()
+            && !earlier.is_empty()
+        {
+            // Hex hears a short phrase better when it stands alone.
+            let last = self.hex.transcribe(last).await?;
+            if is_stop(&last) || is_abort(&last) {
+                text = format!("{} {last}", self.hex.transcribe(&earlier.concat()).await?);
+            }
+        }
+        if is_abort(&text) {
+            return Ok(Some(Message::Aborted));
+        }
+        Ok(is_stop(&text).then(|| {
+            Message::Finished(phrases::match_start(&text, config).unwrap_or(Wake {
+                alias: None,
+                rest: text,
+            }))
         }))
     }
 
@@ -205,33 +212,30 @@ impl<'a> Listener<'a> {
 mod tests {
     use super::*;
 
-    fn draft(texts: &[&str], seconds: usize) -> (Draft, Vec<Said>) {
-        let config = Config::parse("max_capture_seconds = 10").unwrap();
-        let mut draft = Draft::default();
-        let said = texts
-            .iter()
-            .map(|t| draft.add(vec![0.0; seconds * RATE], (*t).into(), &config))
-            .collect();
-        (draft, said)
-    }
-
-    #[test]
-    fn only_the_stop_phrase_finishes_a_message() {
-        let (draft, said) = draft(&["Fix the bug.", "It's done now.", "Yeah, it's done."], 1);
-        assert_eq!(said, [Said::More, Said::More, Said::Finished]);
-        assert_eq!(draft.text(), "Fix the bug. It's done now. Yeah, it's done.");
-        assert_eq!(draft.audio().len(), 3 * RATE);
-    }
-
-    #[test]
-    fn abort_phrase_ends_a_draft() {
-        let (_, said) = draft(&["Fix the bug.", "No wait, cancel prompt."], 1);
-        assert_eq!(said, [Said::More, Said::Aborted]);
-    }
-
     #[test]
     fn long_talk_keeps_only_the_newest() {
-        let (draft, _) = draft(&["one", "two", "three"], 4);
-        assert_eq!(draft.text(), "two three");
+        let mut draft = Draft::default();
+        for n in [1.0, 2.0, 3.0] {
+            draft.add(vec![n; 4 * RATE], 10);
+        }
+        let firsts: Vec<_> = draft.clips.iter().map(|clip| clip[0]).collect();
+        assert_eq!(firsts, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn rough_transcripts_are_matched_loosely() {
+        let config = Config::parse("").unwrap();
+        for text in [
+            "Yeah, it's done.",
+            "Fix the login bug, here it's done.",
+            "Fix the login bug, yellow it's done.",
+            "Fix the loved in bug. You know it's done.",
+            "Delete it. Cancel prompt.",
+        ] {
+            assert!(may_be_finished(text, &config), "{text}");
+        }
+        for text in ["", "Should we get lunch now?", "Please check the parser."] {
+            assert!(!may_be_finished(text, &config), "{text}");
+        }
     }
 }
