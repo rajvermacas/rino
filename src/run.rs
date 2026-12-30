@@ -5,7 +5,7 @@ use crate::{
     hex::{Dictation, Hex},
     macos::{
         ax::{self, Target},
-        hud::{self, Click},
+        hud::{self, Click, View},
         inject::{self, Outcome},
         window,
     },
@@ -44,20 +44,6 @@ fn play(chime: Chime) {
     if let Err(e) = played {
         tracing::warn!("couldn't play a chime: {e}");
     }
-}
-
-/// Both ends of a message, enough to see whether it holds something unintended.
-fn shorten(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= 170 {
-        return text.to_owned();
-    }
-    let part = |range: &[char]| range.iter().collect::<String>();
-    format!(
-        "{} … {}",
-        part(&chars[..90]),
-        part(&chars[chars.len() - 70..])
-    )
 }
 
 /// What to paste, and where the user said it should go.
@@ -136,11 +122,13 @@ impl App {
                 Ok(Some(wake)) => wake,
                 Ok(None) => {
                     tracing::info!("dropped what was said");
+                    hud::hide();
                     play(Chime::Canceled);
                     continue;
                 }
                 Err(e) => {
                     tracing::warn!("{e:#}; retrying");
+                    hud::hide();
                     sleep(Duration::from_secs(2)).await;
                     continue;
                 }
@@ -330,11 +318,13 @@ impl App {
 
     /// Shows where the text is going. Returns once the countdown runs out.
     async fn preview(&self, target: &Target, text: &str, vad: &mut Silero) -> Result<()> {
-        hud::show(
-            format!("→ {}", target.info.display()),
-            shorten(text),
-            Vec::new(),
-        );
+        hud::take_click();
+        hud::show(View {
+            status: format!("Sending to {}", target.info.display()),
+            text: text.to_owned(),
+            cancel: "Cancel",
+            ..View::default()
+        });
         let countdown = Duration::from_millis(self.config.preview_countdown_ms);
         self.wait_for_answer(0, countdown, vad).await.map(drop)
     }
@@ -353,7 +343,14 @@ impl App {
         for (i, name) in names.iter().enumerate() {
             tracing::info!("{}. {name}", i + 1);
         }
-        hud::show("Where to? Say a number.".into(), shorten(text), names);
+        hud::take_click();
+        hud::show(View {
+            status: "Where should this go? Say a number.".into(),
+            text: text.to_owned(),
+            choices: names,
+            cancel: "Cancel",
+            ..View::default()
+        });
         let timeout = Duration::from_millis(self.config.selection_timeout_ms);
         match self.wait_for_answer(choices.len(), timeout, vad).await? {
             Some(i) => Ok(choices[i]),

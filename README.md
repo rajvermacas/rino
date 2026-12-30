@@ -5,8 +5,10 @@ Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomal
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Just talk, then say **"yeah it's done"**. Rino shows the text and where it is going
-for 2.5 seconds, then pastes it and presses Return. Say "cancel" to stop it.
+Just talk, then say **"yeah it's done"**. A panel shows all you have said so far, with
+a red dot while Rino hears you; "Clear" starts over. After the stop phrase the panel
+shows the final text and where it is going for 2.5 seconds, then Rino pastes it and
+presses Return. Say "cancel" to stop it.
 
 A message is everything said since the last 10 seconds of silence, up to 3 minutes.
 Speech that isn't followed by the stop phrase is dropped. To start with "Hey Rino"

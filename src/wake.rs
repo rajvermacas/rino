@@ -4,6 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     config::Config,
     hex::Hex,
+    macos::hud::{self, Click, View},
     phrases::{self, Wake},
     tiny::Tiny,
     vad::{FRAME, Segmenter, Silero},
@@ -15,6 +16,8 @@ use std::time::{Duration, Instant};
 /// rest is never transcribed.
 const EARLY_CHECK: usize = RATE * 2;
 const POLL: Duration = Duration::from_millis(30);
+/// How often the words on screen follow the speaker.
+const REFRESH: Duration = Duration::from_millis(500);
 
 /// TinyASR writes "here it's done" for "yeah it's done", so a loose match is
 /// enough to ask Hex, which then has to match properly.
@@ -23,19 +26,50 @@ const LOOSE_MATCH: f64 = 0.6;
 /// What has been said since the last long silence, kept only in memory.
 #[derive(Default)]
 struct Draft {
-    clips: Vec<Vec<f32>>,
+    clips: Vec<Clip>,
+}
+
+struct Clip {
+    audio: Vec<f32>,
+    /// TinyASR's version, for the panel.
+    rough: String,
 }
 
 impl Draft {
     /// Someone may talk all day without the stop phrase, so only the newest
     /// `max_seconds` are kept.
-    fn add(&mut self, clip: Vec<f32>, max_seconds: u64) {
+    fn add(&mut self, clip: Clip, max_seconds: u64) {
         self.clips.push(clip);
-        let mut total: usize = self.clips.iter().map(Vec::len).sum();
+        let mut total: usize = self.clips.iter().map(|c| c.audio.len()).sum();
         while total > max_seconds as usize * RATE && self.clips.len() > 1 {
-            total -= self.clips.remove(0).len();
+            total -= self.clips.remove(0).audio.len();
         }
     }
+
+    /// All that was said so far, followed by what is being said now.
+    fn text(&self, current: &str) -> String {
+        let said = self.clips.iter().map(|c| c.rough.as_str());
+        let parts: Vec<_> = said.chain([current]).filter(|t| !t.is_empty()).collect();
+        parts.join(" ")
+    }
+}
+
+fn audio_of(clips: &[Clip]) -> Vec<f32> {
+    clips.iter().flat_map(|c| &c.audio).copied().collect()
+}
+
+/// Shows the text so far, or nothing if no words were recognised yet.
+fn show(status: String, is_live: bool, text: String) {
+    if text.is_empty() {
+        return hud::hide();
+    }
+    hud::show(View {
+        status,
+        is_live,
+        text,
+        cancel: "Clear",
+        ..View::default()
+    });
 }
 
 fn ends_with(text: &str, phrase: &str, threshold: f64) -> bool {
@@ -116,37 +150,60 @@ impl<'a> Listener<'a> {
         Ok(None)
     }
 
-    /// Waits for the stop phrase and returns all that was said before it.
+    /// Waits for the stop phrase and returns all that was said before it,
+    /// showing it on screen meanwhile.
     pub async fn wait_for_message(&mut self, tiny: &Tiny) -> Result<Message> {
         let gap = Duration::from_secs(self.config.message_gap_seconds);
+        let waiting = format!("Say “{}” to send", self.config.stop_phrase);
         let mut draft = Draft::default();
         let mut last_speech = Instant::now();
+        let mut next_refresh = Instant::now();
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
+        hud::take_click();
         loop {
             let utterance = self.poll()?;
+            if hud::take_click() == Some(Click::Cancel) {
+                draft = Draft::default();
+                self.segmenter.ignore_current();
+                hud::hide();
+                tracing::info!("cleared");
+                continue;
+            }
             let is_speaking = self.is_hearing_speech();
             if is_speaking && !was_speaking {
-                if last_speech.elapsed() > gap {
-                    draft = Draft::default();
-                }
                 is_hex_dictating = self.hex.is_dictating().await?;
+                next_refresh = Instant::now() + REFRESH;
             }
             was_speaking = is_speaking;
-            if let Some(clip) = utterance {
+            if let Some(audio) = utterance {
                 last_speech = Instant::now();
                 if is_hex_dictating || self.hex.is_dictating().await? {
                     draft = Draft::default();
+                    hud::hide();
                     continue;
                 }
-                let rough = tiny.transcribe(&clip)?;
-                draft.add(clip, self.config.max_capture_seconds);
-                if may_be_finished(&rough, self.config)
-                    && let Some(message) = self.confirm(&draft).await?
-                {
-                    return Ok(message);
+                let rough = tiny.transcribe(&audio)?;
+                let may_be_finished = may_be_finished(&rough, self.config);
+                draft.add(Clip { audio, rough }, self.config.max_capture_seconds);
+                if may_be_finished {
+                    show("Finishing…".into(), false, draft.text(""));
+                    if let Some(message) = self.confirm(&draft).await? {
+                        return Ok(message);
+                    }
                 }
+                show(waiting.clone(), false, draft.text(""));
+            } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
+                let started = Instant::now();
+                let current = self.segmenter.current().unwrap_or_default();
+                let rough = tiny.transcribe(current)?;
+                show("Listening…".into(), true, draft.text(&rough));
+                // Long speech takes longer to redo, so do it less often.
+                next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
+            } else if !is_speaking && !draft.clips.is_empty() && last_speech.elapsed() > gap {
+                draft = Draft::default();
+                hud::hide();
             }
             tokio::time::sleep(POLL).await;
         }
@@ -157,16 +214,16 @@ impl<'a> Listener<'a> {
         let config = self.config;
         let is_stop = |text: &str| ends_with(text, &config.stop_phrase, config.match_threshold);
         let is_abort = |text: &str| ends_with(text, &config.abort_phrase, config.match_threshold);
-        let mut text = self.hex.transcribe(&draft.clips.concat()).await?;
+        let mut text = self.hex.transcribe(&audio_of(&draft.clips)).await?;
         if !is_stop(&text)
             && !is_abort(&text)
             && let Some((last, earlier)) = draft.clips.split_last()
             && !earlier.is_empty()
         {
             // Hex hears a short phrase better when it stands alone.
-            let last = self.hex.transcribe(last).await?;
+            let last = self.hex.transcribe(&last.audio).await?;
             if is_stop(&last) || is_abort(&last) {
-                text = format!("{} {last}", self.hex.transcribe(&earlier.concat()).await?);
+                text = format!("{} {last}", self.hex.transcribe(&audio_of(earlier)).await?);
             }
         }
         if is_abort(&text) {
@@ -216,10 +273,16 @@ mod tests {
     fn long_talk_keeps_only_the_newest() {
         let mut draft = Draft::default();
         for n in [1.0, 2.0, 3.0] {
-            draft.add(vec![n; 4 * RATE], 10);
+            let clip = Clip {
+                audio: vec![n; 4 * RATE],
+                rough: format!("part {n}"),
+            };
+            draft.add(clip, 10);
         }
-        let firsts: Vec<_> = draft.clips.iter().map(|clip| clip[0]).collect();
-        assert_eq!(firsts, [2.0, 3.0]);
+        let audio = audio_of(&draft.clips);
+        assert_eq!((audio.len(), audio[0]), (8 * RATE, 2.0));
+        assert_eq!(draft.text("and now"), "part 2 part 3 and now");
+        assert_eq!(draft.text(""), "part 2 part 3");
     }
 
     #[test]
