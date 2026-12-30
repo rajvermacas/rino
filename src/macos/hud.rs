@@ -1,6 +1,7 @@
 //! A floating panel with what has been said and what happens to it. It never becomes the active window, so showing or
 //! clicking it leaves the keyboard focus where it was.
 
+use super::settings;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
@@ -25,8 +26,9 @@ use std::{
 
 const WIDTH: f64 = 384.0;
 /// The width when there is no text to show.
-const PILL: f64 = 170.0;
+const PILL: f64 = 190.0;
 const BUTTON: f64 = 48.0;
+const GEAR: f64 = 26.0;
 const PAD: f64 = 14.0;
 /// Distance from the right and bottom edges of the screen.
 const MARGIN: f64 = 16.0;
@@ -40,6 +42,7 @@ const CANCEL: isize = -2;
 const MUTE: isize = -3;
 const SEND: isize = -4;
 const COPY: isize = -5;
+const SETTINGS: isize = -6;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -92,6 +95,7 @@ define_class!(
                 MUTE => {
                     MUTED.fetch_xor(true, Ordering::Relaxed);
                 }
+                SETTINGS => settings::open(),
                 COPY => {
                     if copy_text() {
                         sender.setTitle(&NSString::from_str("Copied"));
@@ -121,10 +125,11 @@ pub fn take_click() -> Option<Click> {
 }
 
 /// Runs the AppKit loop that draws the panel. Never returns.
-pub fn run_app() {
+pub fn run_app(key_name: String) {
     let main = MainThreadMarker::new().expect("must be called on the main thread");
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    settings::install(main, key_name);
     app.run();
 }
 
@@ -364,11 +369,20 @@ impl Panel {
             (view.cancel, CANCEL),
             (copy, COPY),
             (view.mute, MUTE),
+            (
+                if is_pill && !view.mute.is_empty() {
+                    "⚙"
+                } else {
+                    ""
+                },
+                SETTINGS,
+            ),
         ] {
             if !label.is_empty() {
                 let button = self.button(main, label, tag);
-                right -= BUTTON;
-                button.setFrame(rect(right, header - 1.0, BUTTON, HEADER));
+                let width = if tag == SETTINGS { GEAR } else { BUTTON };
+                right -= width;
+                button.setFrame(rect(right, header - 1.0, width, HEADER));
                 content.addSubview(&button);
                 right -= 4.0;
             }

@@ -10,17 +10,18 @@ use crate::{
         window,
     },
     phrases::{self, Pin, Wake},
-    pin, router, sound,
+    pin, router,
     state::{Event, State},
     tiny::Tiny,
     vad::Silero,
-    wake::{self, Listener},
+    wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
 use anyhow::{Result, bail};
-use std::{process::Stdio, time::Duration};
-use tokio::time::{Instant, sleep};
+use std::{pin::pin, process::Stdio, time::Duration};
+use tokio::time::{Instant, sleep, timeout};
 
 const MAX_CHOICES: usize = 5;
+const POLL: Duration = Duration::from_millis(30);
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
 
@@ -105,6 +106,7 @@ impl App {
 
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
+        let mut resume: Option<Resume> = None;
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
@@ -114,20 +116,30 @@ impl App {
                     self.config.stop_phrase
                 );
             }
-            hud::idle();
+            let (draft, audio, input) = match resume.take() {
+                Some(r) => (r.draft, Some(r.audio), Some(r.input)),
+                None => {
+                    hud::idle();
+                    (Draft::default(), None, None)
+                }
+            };
             let listen = async {
-                let mut listener =
-                    Listener::open(&self.config, &self.hex, self.tiny.as_ref(), &mut vad)?;
-                let Some(tiny) = &self.tiny else {
-                    return listener.wait_for_start().await.map(Some);
+                let input = input.map_or_else(Input::open, Ok)?;
+                let tiny = self.tiny.as_ref();
+                let mut listener = Listener::new(&self.config, &self.hex, tiny, &mut vad, input);
+                let Some(tiny) = tiny else {
+                    let wake = listener.wait_for_start().await?;
+                    return Ok(Some((wake, None)));
                 };
-                Ok(match listener.wait_for_message(tiny).await? {
-                    wake::Message::Finished(wake) => Some(wake),
+                Ok(match listener.wait_for_message(tiny, draft, audio).await? {
+                    wake::Message::Finished { wake, draft } => {
+                        Some((wake, draft.map(|d| (d, listener.into_input()))))
+                    }
                     wake::Message::Aborted => None,
                 })
             };
-            // Either way the listener is dropped, which releases the microphone.
-            let wake = tokio::select! {
+            // When muted, the listener is dropped, which releases the microphone.
+            let wake: Result<_> = tokio::select! {
                 biased;
                 () = until_muted(true) => {
                     tracing::info!("muted");
@@ -138,8 +150,8 @@ impl App {
                 }
                 wake = listen => wake,
             };
-            let wake = match wake {
-                Ok(Some(wake)) => wake,
+            let (wake, draft) = match wake {
+                Ok(Some(heard)) => heard,
                 Ok(None) => {
                     tracing::info!("dropped what was said");
                     play(Chime::Canceled);
@@ -155,10 +167,16 @@ impl App {
                     continue;
                 }
             };
-            let sent = self.handle(wake, &mut vad).await;
+            let sent = self.handle(wake, draft, &mut vad).await;
+            if let Ok(Some(more)) = sent {
+                tracing::info!("not finished: going on with the message");
+                self.step(Event::Resumed)?;
+                resume = Some(more);
+                continue;
+            }
             hud::idle();
             match sent {
-                Ok(()) => {
+                Ok(_) => {
                     self.step(Event::Sent)?;
                     play(Chime::Sent);
                 }
@@ -174,11 +192,18 @@ impl App {
     }
 
     /// One dictation. An error means it was not sent, for whatever reason.
-    async fn handle(&mut self, wake: Wake, vad: &mut Silero) -> Result<()> {
+    /// If the speaker goes on before it is, the message is given back.
+    async fn handle(
+        &mut self,
+        wake: Wake,
+        draft: Option<(Draft, Input)>,
+        vad: &mut Silero,
+    ) -> Result<Option<Resume>> {
         let Some(message) = self.take_message(wake, vad).await? else {
             // A pin command: done, with nothing to paste.
             self.step(Event::TargetsReady)?;
-            return self.step(Event::Approved);
+            self.step(Event::Approved)?;
+            return Ok(None);
         };
         hud::take_click();
         hud::show(View {
@@ -191,21 +216,59 @@ impl App {
         let targets = ax::scrape();
         let pinned = pin::current(&self.config)?;
         let candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
-        let deciding = router::decide(
-            &self.config,
-            message.alias.as_deref(),
-            pinned.as_deref(),
-            &message.text,
-            &candidates,
-        );
-        let decision = tokio::select! {
-            biased;
-            decision = deciding => decision?,
-            Err(canceled) = self.wait_for_answer(0, vad) => return Err(canceled),
+        let decision = {
+            let deciding = router::decide(
+                &self.config,
+                message.alias.as_deref(),
+                pinned.as_deref(),
+                &message.text,
+                &candidates,
+            );
+            let mut deciding = pin!(deciding);
+            let mut decision = None;
+            let (draft, input) = draft.unzip();
+            let mut listener = input
+                .map_or_else(Input::open, Ok)
+                .map(|i| Listener::new(&self.config, &self.hex, self.tiny.as_ref(), vad, i))
+                .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
+                .ok();
+            loop {
+                if hud::take_click() == Some(Click::Cancel) {
+                    bail!("canceled");
+                }
+                let overheard = match &mut listener {
+                    Some(l) => l.overhear().await.unwrap_or_else(|e| {
+                        tracing::warn!("clicks only: {e:#}");
+                        listener = None;
+                        None
+                    }),
+                    None => None,
+                };
+                if matches!(overheard, Some(Overheard::Cancel)) {
+                    bail!("canceled by voice");
+                }
+                if let (Some(Overheard::Speech(audio)), Some(_), Some(_)) =
+                    (overheard, &draft, &listener)
+                {
+                    return Ok(draft.zip(listener).map(|(draft, listener)| Resume {
+                        draft,
+                        audio,
+                        input: listener.into_input(),
+                    }));
+                }
+                // Someone talking again may not be finished, so hear them out.
+                let is_talking =
+                    draft.is_some() && listener.as_ref().is_some_and(Listener::is_hearing_speech);
+                match decision.take() {
+                    Some(decision) if !is_talking => break decision,
+                    Some(waiting) => {
+                        decision = Some(waiting);
+                        sleep(POLL).await;
+                    }
+                    None => decision = timeout(POLL, &mut deciding).await.ok().transpose()?,
+                }
+            }
         };
-        if hud::take_click() == Some(Click::Cancel) {
-            bail!("canceled");
-        }
         self.step(Event::TargetsReady)?;
 
         let chosen = decision
@@ -255,7 +318,8 @@ impl App {
             text: text.clone(),
             ..View::default()
         });
-        self.inject(target, &text)
+        self.inject(target, &text)?;
+        Ok(None)
     }
 
     /// The finished text, or `None` when it was a pin command.
@@ -415,13 +479,7 @@ impl App {
             };
             match open.hear_within(Duration::from_millis(100)).await {
                 Ok(Some(text)) => {
-                    let said = |phrase: &str| {
-                        sound::strip_suffix(&text, phrase)
-                            // A question may stay up during a chat, so
-                            // "cancel" must be all that was said.
-                            .is_some_and(str::is_empty)
-                    };
-                    if said("cancel") || said(&self.config.abort_phrase) {
+                    if wake::is_cancel(&text, &self.config) {
                         bail!("canceled by voice");
                     }
                     if let Some(i) = phrases::choice(&text, choices) {

@@ -36,7 +36,8 @@ stop_phrase_variants = ["yeah it's done", "yads done"]
 send_phrases = [
     "send the prompt", "send the prompt now", "send prompt", "send prompt now",
     "send a prompt", "send a prompt now", "send this prompt", "send this prompt now",
-    "sent the prompt", "sent the prompt now", "send it now",
+    "sent the prompt", "sent the prompt now", "send it now", "sent it now",
+    "it's done",
     "the prompt is complete", "the prompt is completed", "the prompt is done",
     "prompt complete", "prompt completed",
     "end of prompt", "end of the prompt", "end prompt",

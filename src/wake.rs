@@ -6,6 +6,7 @@ use crate::{
     hex::Hex,
     macos::hud::{self, Click, View},
     phrases::{self, Wake},
+    sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
 };
@@ -25,11 +26,12 @@ const LOOSE_MATCH: f64 = 0.5;
 const SHORT_CLIP: usize = RATE * 2;
 
 /// What has been said since the last long silence, kept only in memory.
-#[derive(Default)]
-struct Draft {
+#[derive(Debug, Default, PartialEq)]
+pub struct Draft {
     clips: Vec<Clip>,
 }
 
+#[derive(Debug, PartialEq)]
 struct Clip {
     samples: usize,
     language: Language,
@@ -132,9 +134,48 @@ fn is_unclear(text: &str, samples: usize, config: &Config) -> bool {
 
 #[derive(Debug, PartialEq)]
 pub enum Message {
-    /// Everything said, with the stop phrase still on the end.
-    Finished(Wake),
+    Finished {
+        /// Everything said, with the stop phrase still on the end.
+        wake: Wake,
+        /// The same, to go on with if the speaker wasn't finished after all.
+        /// Absent when the Send button ended the message.
+        draft: Option<Draft>,
+    },
     Aborted,
+}
+
+/// A message that goes on after what sounded like its end.
+pub struct Resume {
+    pub draft: Draft,
+    pub audio: Vec<f32>,
+    pub input: Input,
+}
+
+pub enum Overheard {
+    Cancel,
+    Speech(Vec<f32>),
+}
+
+/// The microphone, with what it has heard and nobody has looked at yet.
+pub struct Input {
+    mic: Mic,
+    audio: Vec<f32>,
+}
+
+impl Input {
+    pub fn open() -> Result<Self> {
+        Ok(Self {
+            mic: Mic::open()?,
+            audio: Vec::new(),
+        })
+    }
+}
+
+/// Whether "cancel" is all that was said.
+pub fn is_cancel(text: &str, config: &Config) -> bool {
+    ["cancel", &config.abort_phrase]
+        .iter()
+        .any(|phrase| sound::strip_suffix(text, phrase) == Some(""))
 }
 
 /// Holds the microphone open for as long as it exists.
@@ -145,8 +186,7 @@ pub struct Listener<'a> {
     tiny: Option<&'a Tiny>,
     vad: &'a mut Silero,
     segmenter: Segmenter,
-    mic: Mic,
-    audio: Vec<f32>,
+    input: Input,
 }
 
 impl<'a> Listener<'a> {
@@ -156,22 +196,37 @@ impl<'a> Listener<'a> {
         tiny: Option<&'a Tiny>,
         vad: &'a mut Silero,
     ) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::new(config, hex, tiny, vad, Input::open()?))
+    }
+
+    pub fn new(
+        config: &'a Config,
+        hex: &'a Hex,
+        tiny: Option<&'a Tiny>,
+        vad: &'a mut Silero,
+        input: Input,
+    ) -> Self {
+        Self {
             config,
             hex,
             tiny,
             vad,
             segmenter: Segmenter::new(&config.vad),
-            mic: Mic::open()?,
-            audio: Vec::new(),
-        })
+            input,
+        }
+    }
+
+    /// Hands over the microphone without missing anything.
+    pub fn into_input(self) -> Input {
+        self.input
     }
 
     /// Handles the audio that has arrived. Returns an utterance if one ended.
     fn poll(&mut self) -> Result<Option<Vec<f32>>> {
-        self.audio.extend(self.mic.read()?);
-        while self.audio.len() >= FRAME {
-            let frame: Vec<f32> = self.audio.drain(..FRAME).collect();
+        let Input { mic, audio } = &mut self.input;
+        audio.extend(mic.read()?);
+        while audio.len() >= FRAME {
+            let frame: Vec<f32> = audio.drain(..FRAME).collect();
             let score = self.vad.score(&frame)?;
             if let Some(utterance) = self.segmenter.push(&frame, score) {
                 return Ok(Some(utterance));
@@ -219,12 +274,30 @@ impl<'a> Listener<'a> {
         Ok(None)
     }
 
+    /// What was said, if anything, while a message is on its way. The stop
+    /// phrase once more, or a noise, doesn't count.
+    pub async fn overhear(&mut self) -> Result<Option<Overheard>> {
+        let Some(audio) = self.poll()? else {
+            return Ok(None);
+        };
+        let text = self.transcribe(&audio).await?;
+        if is_cancel(&text, self.config) {
+            return Ok(Some(Overheard::Cancel));
+        }
+        let is_nothing = text.is_empty() || phrases::strip_stop(&text, self.config) == Some("");
+        Ok((!is_nothing).then_some(Overheard::Speech(audio)))
+    }
+
     /// Waits for the stop phrase and returns all that was said before it,
-    /// showing it on screen meanwhile.
-    pub async fn wait_for_message(&mut self, tiny: &Tiny) -> Result<Message> {
+    /// showing it on screen meanwhile. Starts with `draft` and then `audio`.
+    pub async fn wait_for_message(
+        &mut self,
+        tiny: &Tiny,
+        mut draft: Draft,
+        mut audio: Option<Vec<f32>>,
+    ) -> Result<Message> {
         let gap = Duration::from_secs(self.config.message_gap_seconds);
         let waiting = format!("Say “{}” to send", self.config.stop_phrase);
-        let mut draft = Draft::default();
         let mut last_speech = Instant::now();
         let mut next_refresh = Instant::now();
         let mut was_speaking = false;
@@ -232,7 +305,10 @@ impl<'a> Listener<'a> {
         let mut is_hex_dictating = false;
         hud::take_click();
         loop {
-            let utterance = self.poll()?;
+            let utterance = match audio.take() {
+                Some(audio) => Some(audio),
+                None => self.poll()?,
+            };
             match hud::take_click() {
                 Some(Click::Cancel) => {
                     draft = Draft::default();
@@ -255,7 +331,10 @@ impl<'a> Listener<'a> {
                     let said = draft.text("");
                     let said = phrases::strip_stop(&said, self.config).unwrap_or(&said);
                     tracing::info!("sent by click");
-                    return Ok(self.finish(said));
+                    return Ok(Message::Finished {
+                        wake: self.finish(said),
+                        draft: None,
+                    });
                 }
                 _ => {}
             }
@@ -284,7 +363,10 @@ impl<'a> Listener<'a> {
                     Ending::Abort => return Ok(Message::Aborted),
                     Ending::Stop(rest) => {
                         draft.add(clip(rest), self.config.max_capture_seconds);
-                        return Ok(self.finish(&draft.text("")));
+                        return Ok(Message::Finished {
+                            wake: self.finish(&draft.text("")),
+                            draft: Some(draft),
+                        });
                     }
                     Ending::None => {
                         draft.add(clip(text), self.config.max_capture_seconds);
@@ -307,12 +389,12 @@ impl<'a> Listener<'a> {
         }
     }
 
-    fn finish(&self, said: &str) -> Message {
+    fn finish(&self, said: &str) -> Wake {
         let text = format!("{said} {}", self.config.stop_phrase);
-        Message::Finished(phrases::match_start(&text, self.config).unwrap_or(Wake {
+        phrases::match_start(&text, self.config).unwrap_or(Wake {
             alias: None,
             rest: text,
-        }))
+        })
     }
 
     /// Waits for the start phrase at the beginning of an utterance.

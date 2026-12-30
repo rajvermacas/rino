@@ -88,6 +88,7 @@ pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
                 let phrases = config.send_phrases.iter();
                 phrases
                     .filter_map(|phrase| sound::strip_suffix(text, phrase))
+                    .map(without_lead_in)
                     .find(|rest| is_sentence_start(text, rest.len()))
             })
             .map(|rest| rest.trim_end_matches([',', ' ', '-', '–', '—']))
@@ -97,6 +98,17 @@ pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
         rest = shorter;
     }
     Some(rest)
+}
+
+/// Drops the "yeah" of "yeah, send it now".
+fn without_lead_in(mut text: &str) -> &str {
+    while let Some(rest) = ["yeah", "yes", "okay", "ok", "please", "now", "and"]
+        .iter()
+        .find_map(|word| strip_suffix(text, word, 1.0))
+    {
+        text = rest;
+    }
+    text
 }
 
 /// Whether a new sentence, or part of one after a comma, starts at `at`.
@@ -333,6 +345,9 @@ mod tests {
             "Fix it. The prompt is completed. End of prompt.",
             "Fix it. End of prompt. yeh dan. Yeah, it's done.",
             "Fix it. Yads done.",
+            "Fix it. Yeah send it now.",
+            "Fix it. Okay, please send the prompt.",
+            "Fix it. It's done...",
         ] {
             assert_eq!(strip_stop(text, &c), Some("Fix it."), "{text}");
         }
@@ -340,6 +355,8 @@ mod tests {
         assert_eq!(strip_stop("End of prompt.", &c), Some(""));
         for text in [
             "Don't send the prompt.",
+            "Yeah, don't send it now.",
+            "Tell me when it's done.",
             "Add a button to send the prompt",
             "The prompt is not completed.",
             "Is this the end of the prompt?",

@@ -6,6 +6,7 @@ use core_foundation::{
     array::CFArray,
     base::{CFType, TCFType},
     boolean::CFBoolean,
+    dictionary::CFDictionary,
     string::CFString,
 };
 use std::{
@@ -47,6 +48,15 @@ pub fn runs_commands(candidate: &Candidate) -> bool {
 pub fn is_trusted() -> bool {
     // SAFETY: takes no arguments and only reads this process's permission.
     unsafe { sys::AXIsProcessTrusted() }
+}
+
+/// Has macOS list Rino under Accessibility and tell the user to turn it on.
+pub fn ask_for_trust() {
+    // SAFETY: the constant is set by the framework, which is loaded.
+    let prompt = unsafe { CFString::wrap_under_get_rule(sys::kAXTrustedCheckOptionPrompt) };
+    let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
+    // SAFETY: the options are a live dictionary of the documented kind.
+    unsafe { sys::AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
 }
 
 /// An `AXUIElement`. Equality asks macOS whether both name the same element.

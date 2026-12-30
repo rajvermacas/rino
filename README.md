@@ -9,7 +9,7 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
 Just talk, then say **"yeah done"**. A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
 chooses the window, pastes the text and presses Return, without waiting. Until it
-pastes, "cancel" or the Cancel button stops it.
+pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
@@ -57,12 +57,16 @@ on this Mac instead: private and about 0.5 s faster, but less accurate.
 
 ## Permissions
 
-Rino needs Microphone and Accessibility. Started from a terminal, it uses that
-terminal's permissions. `open dist/Rino.app` uses its own, but `open` passes no
-API key: use `open dist/Rino.app --args --local` with the local server running. The app is signed ad hoc by default, so macOS forgets its
-permissions after each rebuild. To avoid that, create a certificate in Keychain
-Access (Certificate Assistant > Create a Certificate > Code Signing) and build
-with `RINO_SIGN_IDENTITY="its name" scripts/bundle.sh`.
+`scripts/package.sh` builds `dist/Rino.pkg`, which installs Rino into Applications.
+On first launch, Rino asks for Accessibility and Microphone and opens its settings,
+where the OpenRouter key goes; it is kept in the login keychain. Settings and Quit
+are in the menu bar. The log of the latest launch is `~/Library/Logs/Rino.log`.
+
+Started from a terminal, Rino uses that terminal's permissions instead. The app is
+signed ad hoc by default, so macOS forgets its permissions after each update. To
+avoid that, create a certificate in Keychain Access (Certificate Assistant > Create
+a Certificate > Code Signing) and build with
+`RINO_SIGN_IDENTITY="its name" scripts/package.sh`.
 
 ## Privacy
 

@@ -3,7 +3,7 @@
 
 use crate::{
     config::{Alias, Config, JevConfig},
-    phrases,
+    phrases, setup,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -142,8 +142,8 @@ impl<'a> Jev<'a> {
     async fn ask(&self, body: &Value) -> Result<Value> {
         let mut request = self.http.post(&self.config.url).json(body);
         if !self.config.api_key_env.is_empty() {
-            let key = std::env::var(&self.config.api_key_env)
-                .with_context(|| format!("reading ${}", self.config.api_key_env))?;
+            let key = setup::api_key(&self.config.api_key_env)
+                .with_context(|| format!("no {}", self.config.api_key_env))?;
             request = request.bearer_auth(key);
         }
         Ok(request.send().await?.error_for_status()?.json().await?)

@@ -8,5 +8,5 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Rino listens for your start phrase. Audio stays on this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>Rino writes down what you say. Audio stays on this Mac.</string>
 </dict></plist>

@@ -7,6 +7,7 @@ mod pin;
 mod romanize;
 mod router;
 mod run;
+mod setup;
 mod sound;
 mod state;
 mod tiny;
@@ -18,6 +19,7 @@ use clap::{Parser, Subcommand};
 use config::Config;
 use macos::{ax, hud, inject};
 use std::{io::Write, path::PathBuf, time::Duration};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 /// Hands-free dictation into any app, on top of Hex.
 #[derive(Parser)]
@@ -79,7 +81,8 @@ fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "rino=info".into()),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(log_writer())
+        .with_ansi(!setup::is_app())
         .init();
     let cli = Cli::parse();
     let mut config = Config::load(cli.config)?;
@@ -87,10 +90,13 @@ fn main() -> Result<()> {
         config.jev.use_local();
     }
     let command = cli.command.unwrap_or(Command::Run);
-    if matches!(command, Command::Run | Command::Route { .. }) && config.jev.enabled {
+    if matches!(command, Command::Run | Command::Route { .. })
+        && config.jev.enabled
+        && !setup::is_app()
+    {
         let key = &config.jev.api_key_env;
         ensure!(
-            key.is_empty() || std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+            key.is_empty() || setup::api_key(key).is_some(),
             "Jev needs ${key}; use scripts/start.sh, which reads ../.env, or pass --local"
         );
     }
@@ -99,17 +105,30 @@ fn main() -> Result<()> {
         .build()?;
     match command {
         Command::Run => {
-            require_accessibility()?;
-            runtime.block_on(probe(&config))?;
+            if !setup::is_app() {
+                require_accessibility()?;
+            }
+            let key_name = config.jev.api_key_env.clone();
             // AppKit needs the main thread, so the loop gets its own.
             std::thread::spawn(move || {
-                let result = run::App::new(config).and_then(|app| runtime.block_on(app.run()));
+                let run = || {
+                    if setup::is_app() {
+                        setup::prepare(&config);
+                    }
+                    runtime.block_on(probe(&config))?;
+                    let app = run::App::new(config.clone())?;
+                    runtime.block_on(app.run())
+                };
+                let result: Result<()> = run();
                 if let Err(e) = &result {
                     tracing::error!("{e:#}");
+                    if setup::is_app() {
+                        setup::show_error(&format!("Rino has to stop: {e:#}"));
+                    }
                 }
                 std::process::exit(i32::from(result.is_err()));
             });
-            hud::run_app();
+            hud::run_app(key_name);
             Ok(())
         }
         Command::ProbeHex { live } => runtime.block_on(async {
@@ -267,6 +286,14 @@ async fn learn(mut config: Config) -> Result<()> {
         found.len()
     );
     config.save_learned(found)
+}
+
+fn log_writer() -> BoxMakeWriter {
+    let file = setup::log_path().filter(|_| setup::is_app());
+    match file.and_then(|path| std::fs::File::create(path).ok()) {
+        Some(file) => BoxMakeWriter::new(std::sync::Mutex::new(file)),
+        None => BoxMakeWriter::new(std::io::stderr),
+    }
 }
 
 fn require_accessibility() -> Result<()> {

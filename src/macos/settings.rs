@@ -1,0 +1,259 @@
+//! The menu bar icon and the settings window, where the API key goes.
+
+use crate::setup;
+use dispatch2::DispatchQueue;
+use objc2::{
+    MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{NSObject, Sel},
+    sel,
+};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem,
+    NSSecureTextField, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength,
+    NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::{cell::RefCell, sync::OnceLock};
+
+const WIDTH: f64 = 440.0;
+const HEIGHT: f64 = 176.0;
+const PAD: f64 = 20.0;
+
+/// The name of the API key, once the config is known.
+static KEY_NAME: OnceLock<String> = OnceLock::new();
+
+struct Settings {
+    window: Retained<NSWindow>,
+    key: Retained<NSSecureTextField>,
+    status: Retained<NSTextField>,
+    /// Buttons and menus do not keep their target alive.
+    _target: Retained<Actions>,
+    _icon: Retained<NSStatusItem>,
+}
+
+thread_local! {
+    static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing rules, and this adds no state.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct Actions;
+
+    impl Actions {
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(open:))]
+        fn open_action(&self, _: Option<&NSObject>) {
+            open();
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(save:))]
+        fn save_action(&self, _: Option<&NSObject>) {
+            save();
+        }
+    }
+);
+
+/// Adds the menu bar icon. Call once, before the AppKit loop runs.
+pub fn install(main: MainThreadMarker, key_name: String) {
+    let _ = KEY_NAME.set(key_name);
+    // SAFETY: NSObject's plain initialiser.
+    let target: Retained<Actions> = unsafe { msg_send![Actions::alloc(main), init] };
+
+    let menu = NSMenu::new(main);
+    menu.addItem(&item(
+        main,
+        "Settings…",
+        Some(sel!(open:)),
+        ",",
+        Some(&target),
+    ));
+    menu.addItem(&item(main, "Quit Rino", Some(sel!(terminate:)), "q", None));
+    let icon = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+    icon.setMenu(Some(&menu));
+    if let Some(button) = icon.button(main) {
+        let name = NSString::from_str("Rino");
+        match NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("mic.fill"),
+            Some(&name),
+        ) {
+            Some(image) => button.setImage(Some(&image)),
+            None => button.setTitle(&name),
+        }
+    }
+    add_edit_menu(main);
+    let settings = Settings::new(main, target, icon);
+    SETTINGS.set(Some(settings));
+}
+
+/// Without an Edit menu, Command-V does nothing in the key field.
+fn add_edit_menu(main: MainThreadMarker) {
+    let edit = NSMenu::initWithTitle(NSMenu::alloc(main), &NSString::from_str("Edit"));
+    for (title, action, key) in [
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+        ("Close", sel!(performClose:), "w"),
+    ] {
+        edit.addItem(&item(main, title, Some(action), key, None));
+    }
+    let holder = item(main, "Edit", None, "", None);
+    holder.setSubmenu(Some(&edit));
+    let bar = NSMenu::new(main);
+    // The first menu is the app's own, whatever it holds.
+    bar.addItem(&item(main, "Rino", None, "", None));
+    bar.addItem(&holder);
+    NSApplication::sharedApplication(main).setMainMenu(Some(&bar));
+}
+
+fn item(
+    main: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    target: Option<&Actions>,
+) -> Retained<NSMenuItem> {
+    // SAFETY: each action takes the sender, as menu actions do.
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(main),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    };
+    // SAFETY: the target implements the action and lives as long as the app.
+    unsafe { item.setTarget(target.map(|t| t.as_ref())) };
+    item
+}
+
+/// Opens the settings window, from any thread.
+pub fn open() {
+    DispatchQueue::main().exec_async(|| {
+        let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        SETTINGS.with_borrow(|settings| {
+            if let Some(settings) = settings {
+                settings.show_whether_saved();
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+                settings.window.makeKeyAndOrderFront(None);
+            }
+        });
+    });
+}
+
+fn save() {
+    SETTINGS.with_borrow(|settings| {
+        let (Some(settings), Some(name)) = (settings, KEY_NAME.get()) else {
+            return;
+        };
+        let key = settings.key.stringValue().to_string();
+        match setup::save_api_key(name, key.trim()) {
+            Ok(()) => {
+                settings.key.setStringValue(&NSString::new());
+                settings.show_whether_saved();
+            }
+            Err(e) => settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor()),
+        }
+    });
+}
+
+impl Settings {
+    fn new(
+        main: MainThreadMarker,
+        target: Retained<Actions>,
+        icon: Retained<NSStatusItem>,
+    ) -> Self {
+        // SAFETY: a plain window; the next call keeps closing from freeing it.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                rect(0.0, 0.0, WIDTH, HEIGHT),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: `Retained` owns the window.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str("Rino Settings"));
+        window.center();
+
+        let inner = WIDTH - PAD * 2.0;
+        let title = NSTextField::labelWithString(&NSString::from_str("OpenRouter API key"), main);
+        title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        title.setFrame(rect(PAD, 136.0, inner, 18.0));
+        let note = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(
+                "Rino uses it to pick the right window. It is kept in your Mac's keychain.",
+            ),
+            main,
+        );
+        note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        note.setFrame(rect(PAD, 112.0, inner, 18.0));
+        let key = NSSecureTextField::new(main);
+        key.setFrame(rect(PAD, 74.0, inner, 24.0));
+        let status = NSTextField::labelWithString(&NSString::new(), main);
+        status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        status.setFrame(rect(PAD, 24.0, inner - 90.0, 18.0));
+        // SAFETY: the target implements the action and is kept in `Settings`.
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Save"),
+                Some(target.as_ref()),
+                Some(sel!(save:)),
+                main,
+            )
+        };
+        button.setKeyEquivalent(&NSString::from_str("\r"));
+        button.setFrame(rect(WIDTH - PAD - 80.0, 16.0, 80.0, 32.0));
+        if let Some(content) = window.contentView() {
+            content.addSubview(&title);
+            content.addSubview(&note);
+            content.addSubview(&key);
+            content.addSubview(&status);
+            content.addSubview(&button);
+        }
+        Self {
+            window,
+            key,
+            status,
+            _target: target,
+            _icon: icon,
+        }
+    }
+
+    fn show_whether_saved(&self) {
+        let is_saved = KEY_NAME.get().is_some_and(|n| setup::api_key(n).is_some());
+        let (text, colour, hint) = if is_saved {
+            (
+                "A key is saved.",
+                NSColor::systemGreenColor(),
+                "Paste a new key to replace it",
+            )
+        } else {
+            (
+                "No key yet.",
+                NSColor::systemOrangeColor(),
+                "Paste your key here",
+            )
+        };
+        self.key
+            .setPlaceholderString(Some(&NSString::from_str(hint)));
+        self.say(text, &colour);
+    }
+
+    fn say(&self, text: &str, colour: &NSColor) {
+        self.status.setStringValue(&NSString::from_str(text));
+        self.status.setTextColor(Some(colour));
+    }
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}

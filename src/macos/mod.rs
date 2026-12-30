@@ -4,4 +4,5 @@
 pub mod ax;
 pub mod hud;
 pub mod inject;
+pub mod settings;
 pub mod window;

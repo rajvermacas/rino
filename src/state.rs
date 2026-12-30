@@ -25,6 +25,8 @@ pub enum Event {
     /// Aborted, refused, silent, timed out or failed. Nothing more is typed.
     Canceled,
     CooldownOver,
+    /// The speaker went on, so the message wasn't finished.
+    Resumed,
 }
 
 impl State {
@@ -35,6 +37,7 @@ impl State {
             (S::Idle, E::WakeWithText) => S::Routing,
             (S::ListeningForHex, E::Transcript) => S::Routing,
             (S::Routing, E::TargetsReady) => S::Preview,
+            (S::Routing, E::Resumed) => S::Idle,
             (S::Preview, E::Approved) => S::Injecting,
             (S::Injecting, E::Sent) => S::Cooldown,
             (S::ListeningForHex | S::Routing | S::Preview | S::Injecting, E::Canceled) => {
