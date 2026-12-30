@@ -96,6 +96,14 @@ pub struct Wake {
 /// "hey agent" configured, "hey cursor" also wakes and names the target.
 pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
     let heard = words(text);
+    // Learned phrases can be ordinary words, so they must be all that was said.
+    let whole = join(&heard);
+    if config.learned.iter().any(|p| join(&words(p)) == whole) {
+        return Some(Wake {
+            alias: None,
+            rest: String::new(),
+        });
+    }
     let plain = std::iter::once(&config.start_phrase)
         .chain(&config.start_phrase_variants)
         .map(|p| (p.clone(), None));
@@ -114,6 +122,16 @@ pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
         alias,
         rest: after(text, &heard, k),
     })
+}
+
+/// Whether a mishearing is close enough to the name to be learned. Otherwise a
+/// stray "yeah" picked up while learning would start dictations ever after.
+pub fn is_learnable(text: &str, config: &Config) -> bool {
+    let heard = join(&words(text));
+    heard.chars().count() >= 4
+        && std::iter::once(&config.start_phrase)
+            .chain(&config.start_phrase_variants)
+            .any(|p| strsim::normalized_levenshtein(&heard, &join(&words(p))) >= 0.5)
 }
 
 /// The start phrase without its last word.
@@ -318,6 +336,34 @@ mod tests {
             "Remove it",
         ] {
             assert_eq!(match_start(text, &config()), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn learned_phrases_match_only_as_the_whole_utterance() {
+        let mut c = config();
+        assert_eq!(match_start("We know.", &c), None);
+        c.learned = vec!["We know.".into()];
+        assert_eq!(match_start("we know", &c).unwrap().rest, "");
+        assert_eq!(match_start("We know the answer", &c), None);
+        assert_eq!(match_start("", &c), None);
+    }
+
+    #[test]
+    fn only_near_misses_are_learnable() {
+        let c = config();
+        for text in ["We know.", "Why no?", "Reload", "Rhinos"] {
+            assert!(is_learnable(text, &c), "{text}");
+        }
+        for text in [
+            "",
+            "No.",
+            "Yeah.",
+            "Okay",
+            "Thank you.",
+            "What are you doing?",
+        ] {
+            assert!(!is_learnable(text, &c), "{text}");
         }
     }
 

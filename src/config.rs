@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf, time::Duration};
 
 /// The example file is also the source of the defaults, so they cannot drift.
 const DEFAULTS: &str = include_str!("../config.example.toml");
@@ -10,6 +10,9 @@ const DEFAULTS: &str = include_str!("../config.example.toml");
 pub struct Config {
     pub start_phrase: String,
     pub start_phrase_variants: Vec<String>,
+    /// What Hex writes when this user says the name, saved by `rino learn`.
+    #[serde(skip)]
+    pub learned: Vec<String>,
     pub stop_phrase: String,
     pub abort_phrase: String,
     pub match_threshold: f64,
@@ -95,11 +98,27 @@ impl Config {
             Some(path) => (path, true),
             None => (data_dir()?.join("config.toml"), false),
         };
-        match fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text).with_context(|| format!("in {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => Self::parse(""),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        let mut config = match fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text).with_context(|| format!("in {}", path.display()))?,
+            Err(e) if e.kind() == ErrorKind::NotFound && !required => Self::parse("")?,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        config.learned = match fs::read_to_string(data_dir()?.join("learned")) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).context("reading the learned start phrases"),
+        };
+        Ok(config)
+    }
+
+    /// Adds to what `rino learn` has saved.
+    pub fn save_learned(&mut self, phrases: Vec<String>) -> Result<()> {
+        self.learned.extend(phrases);
+        self.learned.sort();
+        self.learned.dedup();
+        let dir = data_dir()?;
+        fs::create_dir_all(&dir)?;
+        Ok(fs::write(dir.join("learned"), self.learned.join("\n"))?)
     }
 
     /// Lays the user's values over the defaults, table by table.

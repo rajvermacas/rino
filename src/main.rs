@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use config::Config;
 use macos::{ax, hud, inject};
-use std::path::PathBuf;
+use std::{io::Write, path::PathBuf, time::Duration};
 
 /// Hands-free dictation into any app, on top of Hex.
 #[derive(Parser)]
@@ -40,6 +40,8 @@ enum Command {
         #[arg(long)]
         live: bool,
     },
+    /// Say the name ten times, so Rino learns how Hex hears you
+    Learn,
     /// Print what the microphone hears and whether it would start a dictation
     Listen,
     /// List the windows and inputs a transcript could go to
@@ -118,6 +120,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }),
+        Command::Learn => runtime.block_on(learn(config)),
         Command::Listen => runtime.block_on(async {
             let hex = hex::Hex::new(config.hex.clone())?;
             let mut vad = vad::Silero::new()?;
@@ -221,6 +224,45 @@ fn main() -> Result<()> {
         }
         Command::Unpin => pin::set(""),
     }
+}
+
+async fn learn(mut config: Config) -> Result<()> {
+    const ROUNDS: usize = 10;
+    let hex = hex::Hex::new(config.hex.clone())?;
+    let mut vad = vad::Silero::new()?;
+    let mut listener = wake::Listener::open(&config, &hex, &mut vad)?;
+    println!("Each time you see \"say it\", say just the name, in your normal voice.\n");
+    let mut found = Vec::new();
+    let (mut known, mut unheard, mut blank, mut strange) = (0, 0, 0, 0);
+    for round in 1..=ROUNDS {
+        print!("{round:>2}/{ROUNDS}  say it ...  ");
+        std::io::stdout().flush()?;
+        let Some(text) = listener.hear_within(Duration::from_secs(6)).await? else {
+            unheard += 1;
+            println!("no speech detected");
+            continue;
+        };
+        if phrases::words(&text).is_empty() {
+            blank += 1;
+            println!("heard you, but Hex found no words");
+        } else if phrases::match_start(&text, &config).is_some() {
+            known += 1;
+            println!("{text:?}, already works");
+        } else if phrases::is_learnable(&text, &config) {
+            println!("{text:?}, learned");
+            found.push(text);
+        } else {
+            strange += 1;
+            println!("{text:?}, too different to learn");
+        }
+    }
+    drop(listener);
+    println!(
+        "\n{known} already worked, {} learned, {strange} too different, {blank} without words, \
+         {unheard} not detected",
+        found.len()
+    );
+    config.save_learned(found)
 }
 
 fn require_accessibility() -> Result<()> {

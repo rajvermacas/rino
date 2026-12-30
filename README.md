@@ -3,6 +3,7 @@
 Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomalyco/hex).
 
     scripts/bundle.sh   # build
+    target/release/rino learn   # say "Rino" ten times, so it knows your voice
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
 Say **"Rino"** or **"Hey Rino"**, wait for the chime, dictate, and finish with Hex's stop
@@ -32,6 +33,7 @@ on this Mac instead: private and about 0.5 s faster, but less accurate.
 ## Commands
 
     rino probe-hex [--live]     check Hex
+    rino learn                    teach it how you say the name
     rino listen                 show what the microphone hears
     rino list-targets [--json]  windows and inputs
     rino route "..."            where a dictation would go; sends nothing
@@ -52,7 +54,8 @@ with `RINO_SIGN_IDENTITY="its name" scripts/bundle.sh`.
 Audio stays on this Mac. While Rino waits, each stretch of speech is transcribed
 by Hex to check for the start phrase; Hex keeps no history of those clips, and
 Rino doesn't store or log what was said, unless you set `RUST_LOG=rino=debug` to
-see what it heard instead of its name.
+see what it heard instead of its name. `rino learn` saves the text of how your
+"Rino" was heard, never audio.
 
 Each finished dictation is sent to OpenRouter with the app names and window titles
 of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, or
