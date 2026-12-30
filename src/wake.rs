@@ -70,6 +70,7 @@ fn show(status: String, is_live: bool, text: String) {
         text,
         cancel: "Clear",
         mute: "Mute",
+        can_send: true,
         ..View::default()
     });
 }
@@ -185,7 +186,7 @@ impl<'a> Listener<'a> {
 
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.tiny {
-            Some(tiny) => tiny.transcribe(audio, tiny.language(audio, None)),
+            Some(tiny) => tiny.transcribe(audio, tiny.language(audio, Some(Language::English))),
             None => self.hex.transcribe(audio).await,
         }
     }
@@ -231,12 +232,31 @@ impl<'a> Listener<'a> {
         hud::take_click();
         loop {
             let utterance = self.poll()?;
-            if hud::take_click() == Some(Click::Cancel) {
-                draft = Draft::default();
-                self.segmenter.ignore_current();
-                hud::idle();
-                tracing::info!("cleared");
-                continue;
+            match hud::take_click() {
+                Some(Click::Cancel) => {
+                    draft = Draft::default();
+                    self.segmenter.ignore_current();
+                    hud::idle();
+                    tracing::info!("cleared");
+                    continue;
+                }
+                Some(Click::Send) => {
+                    // Include what is being said right now.
+                    if let Some(audio) = utterance.as_deref().or(self.segmenter.current()) {
+                        let language = tiny.language(audio, draft.language());
+                        let clip = Clip {
+                            samples: audio.len(),
+                            language,
+                            text: tiny.transcribe(audio, language)?,
+                        };
+                        draft.add(clip, self.config.max_capture_seconds);
+                    }
+                    let said = draft.text("");
+                    let said = phrases::strip_stop(&said, self.config).unwrap_or(&said);
+                    tracing::info!("sent by click");
+                    return Ok(self.finish(said));
+                }
+                _ => {}
             }
             let is_speaking = self.is_hearing_speech();
             if is_speaking && !was_speaking {
@@ -263,20 +283,7 @@ impl<'a> Listener<'a> {
                     Ending::Abort => return Ok(Message::Aborted),
                     Ending::Stop(rest) => {
                         draft.add(clip(rest), self.config.max_capture_seconds);
-                        let said = draft.text("");
-                        hud::show(View {
-                            status: "Choosing the window…".into(),
-                            is_busy: true,
-                            text: said.clone(),
-                            ..View::default()
-                        });
-                        let text = format!("{said} {}", self.config.stop_phrase);
-                        return Ok(Message::Finished(
-                            phrases::match_start(&text, self.config).unwrap_or(Wake {
-                                alias: None,
-                                rest: text,
-                            }),
-                        ));
+                        return Ok(self.finish(&draft.text("")));
                     }
                     Ending::None => {
                         draft.add(clip(text), self.config.max_capture_seconds);
@@ -297,6 +304,20 @@ impl<'a> Listener<'a> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    fn finish(&self, said: &str) -> Message {
+        hud::show(View {
+            status: "Choosing the window…".into(),
+            is_busy: true,
+            text: said.to_owned(),
+            ..View::default()
+        });
+        let text = format!("{said} {}", self.config.stop_phrase);
+        Message::Finished(phrases::match_start(&text, self.config).unwrap_or(Wake {
+            alias: None,
+            rest: text,
+        }))
     }
 
     /// Waits for the start phrase at the beginning of an utterance.

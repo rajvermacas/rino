@@ -14,6 +14,8 @@ presses Return. Say "cancel" to stop it.
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
 
+If Rino misses the stop phrase, press **Send** in the panel instead.
+
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
 English letters: "ise theek kar do".
 
@@ -31,7 +33,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | "cancel", or a number when asked | answers the preview |
 
 When Rino isn't sure, or can't see an editable input, it shows numbered
-choices and types nothing until you pick one.
+choices and types nothing. They stay up until you pick one or cancel.
 
 ## Settings
 

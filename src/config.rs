@@ -25,7 +25,6 @@ pub struct Config {
     restore_clipboard_delay_ms: u64,
     submit_delay_ms: u64,
     pub preview_countdown_ms: u64,
-    pub selection_timeout_ms: u64,
     pub max_capture_seconds: u64,
     pub cooldown_ms: u64,
     pub press_return: bool,

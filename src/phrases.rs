@@ -77,11 +77,19 @@ pub fn strip_suffix<'a>(text: &'a str, phrase: &str, threshold: f64) -> Option<&
     })
 }
 
-/// The text before the stop phrase when `text` ends with exactly that.
+/// The text before the stop phrase when `text` ends with exactly that, once or
+/// several times.
 pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
-    std::iter::once(&config.stop_phrase)
-        .chain(&config.stop_phrase_variants)
-        .find_map(|phrase| strip_suffix(text, phrase, 1.0))
+    let strip = |text: &'a str| {
+        std::iter::once(&config.stop_phrase)
+            .chain(&config.stop_phrase_variants)
+            .find_map(|phrase| strip_suffix(text, phrase, 1.0))
+    };
+    let mut rest = strip(text)?;
+    while let Some(shorter) = strip(rest) {
+        rest = shorter;
+    }
+    Some(rest)
 }
 
 fn after(text: &str, heard: &[Word], k: usize) -> String {
@@ -311,6 +319,7 @@ mod tests {
             "Fix it. Yeah, done.",
             "Fix it. Yeah done",
             "Fix it. Ya done.",
+            "Fix it. yeh dan. yeh dan. Yeah, done.",
         ] {
             assert_eq!(strip_stop(text, &c), Some("Fix it."), "{text}");
         }

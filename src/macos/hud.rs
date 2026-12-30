@@ -22,10 +22,10 @@ use std::{
     time::Duration,
 };
 
-const WIDTH: f64 = 340.0;
+const WIDTH: f64 = 360.0;
 /// The width when there is no text to show.
 const PILL: f64 = 170.0;
-const BUTTON: f64 = 60.0;
+const BUTTON: f64 = 56.0;
 const PAD: f64 = 14.0;
 /// Distance from the right and bottom edges of the screen.
 const MARGIN: f64 = 16.0;
@@ -37,6 +37,7 @@ const MAX_TEXT: f64 = 0.55;
 const NOTHING: isize = -1;
 const CANCEL: isize = -2;
 const MUTE: isize = -3;
+const SEND: isize = -4;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -55,6 +56,8 @@ pub struct View {
     pub choices: Vec<String>,
     /// The label of the button that throws the text away.
     pub cancel: &'static str,
+    /// Whether there is a button that sends the text as it is.
+    pub can_send: bool,
     /// The label of the button that mutes or unmutes, if there is one.
     pub mute: &'static str,
 }
@@ -95,6 +98,7 @@ define_class!(
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Click {
+    Send,
     Choice(usize),
     Cancel,
 }
@@ -104,6 +108,7 @@ pub fn take_click() -> Option<Click> {
     match CLICKED.swap(NOTHING, Ordering::Relaxed) {
         NOTHING => None,
         CANCEL => Some(Click::Cancel),
+        SEND => Some(Click::Send),
         n => Some(Click::Choice(n as usize)),
     }
 }
@@ -324,7 +329,8 @@ impl Panel {
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
         content.addSubview(&status);
         let mut right = width - pad;
-        for (label, tag) in [(view.cancel, CANCEL), (view.mute, MUTE)] {
+        let send = if view.can_send { "Send" } else { "" };
+        for (label, tag) in [(send, SEND), (view.cancel, CANCEL), (view.mute, MUTE)] {
             if !label.is_empty() {
                 let button = self.button(main, label, tag);
                 right -= BUTTON;

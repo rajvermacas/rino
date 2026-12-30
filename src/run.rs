@@ -23,6 +23,7 @@ use tokio::time::{Instant, sleep};
 const MAX_CHOICES: usize = 5;
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
+const HEAR_OUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Chime {
@@ -365,7 +366,9 @@ impl App {
             ..View::default()
         });
         let countdown = Duration::from_millis(self.config.preview_countdown_ms);
-        self.wait_for_answer(0, countdown, vad).await.map(drop)
+        self.wait_for_answer(0, Some(countdown), vad)
+            .await
+            .map(drop)
     }
 
     /// Holds the text until the user picks one of the numbered targets.
@@ -390,24 +393,22 @@ impl App {
             cancel: "Cancel",
             ..View::default()
         });
-        let timeout = Duration::from_millis(self.config.selection_timeout_ms);
-        match self.wait_for_answer(choices.len(), timeout, vad).await? {
+        match self.wait_for_answer(choices.len(), None, vad).await? {
             Some(i) => Ok(choices[i]),
             None => bail!("no target was picked"),
         }
     }
 
-    /// Waits for a click or a spoken number. `None` when the time runs out;
+    /// Waits for a click or a spoken number, for as long as it takes if there is
+    /// no time limit. `None` when the time runs out;
     /// an error when canceled.
     async fn wait_for_answer(
         &self,
         choices: usize,
-        time: Duration,
+        time: Option<Duration>,
         vad: &mut Silero,
     ) -> Result<Option<usize>> {
-        let deadline = Instant::now() + time;
-        // Someone still talking may be saying "cancel", so hear them out.
-        let latest = deadline + Duration::from_secs(5);
+        let started = Instant::now();
         let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
@@ -420,10 +421,13 @@ impl App {
                 }
                 _ => {}
             }
-            let now = Instant::now();
-            let talking = listener.as_ref().is_some_and(Listener::is_hearing_speech);
-            if now >= latest || (now >= deadline && !talking) {
-                return Ok(None);
+            if let Some(time) = time {
+                let talking = listener.as_ref().is_some_and(Listener::is_hearing_speech);
+                // Someone still talking may be saying "cancel", so hear them out.
+                let time = if talking { time + HEAR_OUT } else { time };
+                if started.elapsed() >= time {
+                    return Ok(None);
+                }
             }
             let Some(open) = &mut listener else {
                 sleep(Duration::from_millis(50)).await;
@@ -432,7 +436,10 @@ impl App {
             match open.hear_within(Duration::from_millis(100)).await {
                 Ok(Some(text)) => {
                     let said = |phrase: &str| {
-                        phrases::strip_suffix(&text, phrase, self.config.match_threshold).is_some()
+                        phrases::strip_suffix(&text, phrase, self.config.match_threshold)
+                            // A question may stay up during a chat, so then
+                            // "cancel" must be all that was said.
+                            .is_some_and(|before| time.is_some() || before.is_empty())
                     };
                     if said("cancel") || said(&self.config.abort_phrase) {
                         bail!("canceled by voice");
