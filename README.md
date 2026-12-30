@@ -5,7 +5,7 @@ Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomal
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Say **"Hey Rino"**, wait for the chime, dictate, and finish with Hex's stop
+Say **"Rino"** or **"Hey Rino"**, wait for the chime, dictate, and finish with Hex's stop
 phrase (**"yeah it's done"**). Rino shows where the text is going, pastes it
 and presses Return.
 

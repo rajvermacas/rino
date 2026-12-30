@@ -301,6 +301,17 @@ mod tests {
     }
 
     #[test]
+    fn name_alone_wakes_only_when_it_comes_first() {
+        for name in ["Rino", "Rhino", "Reno", "Reeno", "Rhyno", "Rieno"] {
+            let wake = match_start(&format!("{name}, fix the bug."), &config());
+            assert_eq!(wake.unwrap().rest, "fix the bug.", "{name}");
+        }
+        for text in ["Renovate the kitchen", "Rain", "Dino", "I saw a rhino"] {
+            assert_eq!(match_start(text, &config()), None, "{text}");
+        }
+    }
+
+    #[test]
     fn greeting_with_alias_wakes() {
         let wake = match_start("Hey Cursor, naya test likho", &config()).unwrap();
         assert_eq!(wake.alias.as_deref(), Some("cursor"));
