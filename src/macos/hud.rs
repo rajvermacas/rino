@@ -18,6 +18,8 @@ use std::{
 const WIDTH: f64 = 460.0;
 const ROW: f64 = 30.0;
 const PAD: f64 = 14.0;
+/// Room for three wrapped lines of the message.
+const MESSAGE_ROWS: usize = 2;
 const NOTHING: isize = -1;
 const CANCEL: isize = -2;
 
@@ -66,13 +68,13 @@ pub fn run_app() {
     app.run();
 }
 
-/// Shows a line of text, a button for each choice, and a cancel button.
-pub fn show(text: String, choices: Vec<String>) {
+/// Shows a line of text, the message, a button for each choice, and a cancel button.
+pub fn show(text: String, message: String, choices: Vec<String>) {
     CLICKED.store(NOTHING, Ordering::Relaxed);
     DispatchQueue::main().exec_async(move || {
         let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
         close();
-        let panel = build(main, &text, &choices);
+        let panel = build(main, &text, &message, &choices);
         PANEL.with(|slot| *slot.borrow_mut() = Some(panel));
     });
 }
@@ -90,9 +92,10 @@ fn close() {
 fn build(
     main: MainThreadMarker,
     text: &str,
+    message: &str,
     choices: &[String],
 ) -> (Retained<NSPanel>, Retained<ClickTarget>) {
-    let height = PAD * 2.0 + ROW * (choices.len() + 1) as f64;
+    let height = PAD * 2.0 + ROW * (choices.len() + 1 + MESSAGE_ROWS) as f64;
     let screen = NSScreen::mainScreen(main).map_or(
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)),
         |s| s.visibleFrame(),
@@ -144,13 +147,19 @@ fn build(
     let label = NSTextField::labelWithString(&NSString::from_str(text), main);
     label.setFrame(row(PAD, 0, WIDTH - PAD * 2.0 - 90.0));
     view.addSubview(&label);
+    let body = NSTextField::wrappingLabelWithString(&NSString::from_str(message), main);
+    body.setSelectable(false);
+    let mut frame = row(PAD, MESSAGE_ROWS, WIDTH - PAD * 2.0);
+    frame.size.height = ROW * MESSAGE_ROWS as f64 - 4.0;
+    body.setFrame(frame);
+    view.addSubview(&body);
     view.addSubview(&button("Cancel", CANCEL, row(WIDTH - PAD - 80.0, 0, 80.0)));
     for (i, choice) in choices.iter().enumerate() {
         let title = format!("{}.  {choice}", i + 1);
         view.addSubview(&button(
             &title,
             i as isize,
-            row(PAD, i + 1, WIDTH - PAD * 2.0),
+            row(PAD, i + 1 + MESSAGE_ROWS, WIDTH - PAD * 2.0),
         ));
     }
     panel.orderFrontRegardless();

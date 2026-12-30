@@ -8,6 +8,8 @@ const DEFAULTS: &str = include_str!("../config.example.toml");
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub require_start_phrase: bool,
+    pub message_gap_seconds: u64,
     pub start_phrase: String,
     pub start_phrase_variants: Vec<String>,
     pub start_phrase_alone: Vec<String>,

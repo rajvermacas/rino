@@ -1,6 +1,13 @@
 # Copy to ~/Library/Application Support/rino/config.toml and edit.
 # Every value below is the built-in default, so you can delete what you don't change.
 
+# When false, you just talk. Whatever you said before the stop phrase is sent, and
+# speech that isn't followed by it is dropped without leaving this Mac.
+# When true, a dictation starts with the start phrase and Hex records it.
+require_start_phrase = false
+# Without a start phrase, a message begins after this much silence.
+message_gap_seconds = 10
+
 start_phrase = "hey rino"
 # Other phrases that also start a dictation, including ways Hex may mishear
 # yours. To see what it hears: RUST_LOG=rino=debug scripts/start.sh
@@ -34,7 +41,7 @@ chime_pause_ms = 200
 restore_clipboard_delay_ms = 250
 # Wait between pasting and pressing Return.
 submit_delay_ms = 120
-preview_countdown_ms = 1200
+preview_countdown_ms = 2500
 # How long a held transcript waits for you to pick a target.
 selection_timeout_ms = 15000
 max_capture_seconds = 180

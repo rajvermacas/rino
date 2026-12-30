@@ -134,6 +134,12 @@ impl Hex {
         })
     }
 
+    /// Whether Hex is recording or transcribing a dictation of its own.
+    pub async fn is_dictating(&self) -> Result<bool> {
+        let status = self.json(&["status"]).await?;
+        Ok(status["capture"]["state"] != "idle")
+    }
+
     /// Records until Hex hears its stop phrase or is told to stop. Nothing is
     /// pasted. Dropping this future does not end the recording: call `cancel`.
     pub async fn dictate(&self) -> Result<Dictation> {

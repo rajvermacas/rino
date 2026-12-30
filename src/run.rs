@@ -45,6 +45,20 @@ fn play(chime: Chime) {
     }
 }
 
+/// Both ends of a message, enough to see whether it holds something unintended.
+fn shorten(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 170 {
+        return text.to_owned();
+    }
+    let part = |range: &[char]| range.iter().collect::<String>();
+    format!(
+        "{} … {}",
+        part(&chars[..90]),
+        part(&chars[chars.len() - 70..])
+    )
+}
+
 /// What to paste, and where the user said it should go.
 struct Message {
     text: String,
@@ -94,14 +108,29 @@ impl App {
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
         loop {
-            tracing::info!("listening: say {:?} to start", self.config.start_phrase);
+            if self.config.require_start_phrase {
+                tracing::info!("listening: say {:?} to start", self.config.start_phrase);
+            } else {
+                tracing::info!(
+                    "listening: finish with {:?} to send",
+                    self.config.stop_phrase
+                );
+            }
             // The listener is dropped here, which releases the microphone.
             let wake = match Listener::open(&self.config, &self.hex, &mut vad) {
-                Ok(mut listener) => listener.wait_for_start().await,
+                Ok(mut listener) if self.config.require_start_phrase => {
+                    listener.wait_for_start().await.map(Some)
+                }
+                Ok(mut listener) => listener.wait_for_message().await,
                 Err(e) => Err(e),
             };
             let wake = match wake {
-                Ok(wake) => wake,
+                Ok(Some(wake)) => wake,
+                Ok(None) => {
+                    tracing::info!("dropped what was said");
+                    play(Chime::Canceled);
+                    continue;
+                }
                 Err(e) => {
                     tracing::warn!("{e:#}; retrying");
                     sleep(Duration::from_secs(2)).await;
@@ -154,11 +183,15 @@ impl App {
         if let (Some(d), Some(t)) = (&decision, chosen) {
             tracing::info!("{} ({:.2}, {})", t.info.display(), d.confidence, d.reason);
         }
+        let text = decision
+            .as_ref()
+            .and_then(|d| d.message.clone())
+            .unwrap_or(message.text);
         let target = match (&decision, chosen) {
             (Some(d), Some(target))
                 if !message.ask && router::is_sure(&self.config, d, &target.info) =>
             {
-                self.preview(target, vad).await?;
+                self.preview(target, &text, vad).await?;
                 target
             }
             _ => {
@@ -179,11 +212,10 @@ impl App {
                     )
                 });
                 choices.truncate(MAX_CHOICES);
-                self.ask(&choices, vad).await?
+                self.ask(&choices, &text, vad).await?
             }
         };
         self.step(Event::Approved)?;
-        let text = decision.and_then(|d| d.message).unwrap_or(message.text);
         self.inject(target, &text)
     }
 
@@ -289,14 +321,23 @@ impl App {
     }
 
     /// Shows where the text is going. Returns once the countdown runs out.
-    async fn preview(&self, target: &Target, vad: &mut Silero) -> Result<()> {
-        hud::show(format!("→ {}", target.info.display()), Vec::new());
+    async fn preview(&self, target: &Target, text: &str, vad: &mut Silero) -> Result<()> {
+        hud::show(
+            format!("→ {}", target.info.display()),
+            shorten(text),
+            Vec::new(),
+        );
         let countdown = Duration::from_millis(self.config.preview_countdown_ms);
         self.wait_for_answer(0, countdown, vad).await.map(drop)
     }
 
     /// Holds the text until the user picks one of the numbered targets.
-    async fn ask<'t>(&self, choices: &[&'t Target], vad: &mut Silero) -> Result<&'t Target> {
+    async fn ask<'t>(
+        &self,
+        choices: &[&'t Target],
+        text: &str,
+        vad: &mut Silero,
+    ) -> Result<&'t Target> {
         if choices.is_empty() {
             bail!("no window to send to");
         }
@@ -304,7 +345,7 @@ impl App {
         for (i, name) in names.iter().enumerate() {
             tracing::info!("{}. {name}", i + 1);
         }
-        hud::show("Where to? Say a number.".into(), names);
+        hud::show("Where to? Say a number.".into(), shorten(text), names);
         let timeout = Duration::from_millis(self.config.selection_timeout_ms);
         match self.wait_for_answer(choices.len(), timeout, vad).await? {
             Some(i) => Ok(choices[i]),

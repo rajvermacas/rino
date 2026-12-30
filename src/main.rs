@@ -289,6 +289,10 @@ async fn probe(config: &Config) -> Result<()> {
         },
     );
     ensure!(health.ready, "Hex is missing a permission or its model");
+    if !config.require_start_phrase {
+        println!("everything you say before {:?} is sent", config.stop_phrase);
+        return Ok(());
+    }
     let same = health
         .stop_phrase
         .as_deref()
