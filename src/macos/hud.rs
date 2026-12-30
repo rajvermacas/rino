@@ -1,33 +1,47 @@
 //! A floating panel with what has been said and what happens to it. It never becomes the active window, so showing or
 //! clicking it leaves the keyboard focus where it was.
 
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSFont, NSPanel,
-    NSScreen, NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSEvent, NSFont,
+    NSLineBreakMode, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicIsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicIsize, Ordering},
+    },
+    time::Duration,
 };
 
-const WIDTH: f64 = 640.0;
-const PAD: f64 = 20.0;
-const HEADER: f64 = 24.0;
-const ROW: f64 = 32.0;
-const GAP: f64 = 12.0;
+const WIDTH: f64 = 340.0;
+/// The width when there is no text to show.
+const PILL: f64 = 170.0;
+const BUTTON: f64 = 60.0;
+const PAD: f64 = 14.0;
+/// Distance from the right and bottom edges of the screen.
+const MARGIN: f64 = 16.0;
+const HEADER: f64 = 20.0;
+const ROW: f64 = 26.0;
+const GAP: f64 = 8.0;
 /// The most of the screen's height the text may take.
 const MAX_TEXT: f64 = 0.55;
 const NOTHING: isize = -1;
 const CANCEL: isize = -2;
+const MUTE: isize = -3;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
+static MUTED: AtomicBool = AtomicBool::new(false);
+static WANTED: Mutex<Option<View>> = Mutex::new(None);
+const HELD_RETRY: Duration = Duration::from_millis(50);
 
 /// What the panel shows.
 #[derive(Clone, Default, PartialEq)]
@@ -39,12 +53,18 @@ pub struct View {
     pub choices: Vec<String>,
     /// The label of the button that throws the text away.
     pub cancel: &'static str,
+    /// The label of the button that mutes or unmutes, if there is one.
+    pub mute: &'static str,
 }
 
 struct Panel {
     window: Retained<NSPanel>,
     target: Retained<ClickTarget>,
     shown: Option<View>,
+    /// Where the last draw put the window. If it is elsewhere, it was dragged.
+    drawn_at: Option<NSPoint>,
+    /// The bottom right corner of where the user dropped the panel.
+    dropped_at: Option<NSPoint>,
 }
 
 thread_local! {
@@ -61,7 +81,12 @@ define_class!(
         // SAFETY: the signature is that of an action method.
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSButton) {
-            CLICKED.store(sender.tag(), Ordering::Relaxed);
+            match sender.tag() {
+                MUTE => {
+                    MUTED.fetch_xor(true, Ordering::Relaxed);
+                }
+                tag => CLICKED.store(tag, Ordering::Relaxed),
+            }
         }
     }
 );
@@ -91,32 +116,71 @@ pub fn run_app() {
 
 /// Shows the view, updating the panel in place if it is already up.
 pub fn show(view: View) {
-    DispatchQueue::main().exec_async(move || {
-        let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
-        PANEL.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let panel = slot.get_or_insert_with(|| Panel::new(main));
-            if panel.shown.as_ref() != Some(&view) {
-                panel.draw(main, &view);
-                panel.shown = Some(view);
-            }
-        });
+    *WANTED.lock().expect("no code panics with this lock") = Some(view);
+    DispatchQueue::main().exec_async(update);
+}
+
+/// Draws the newest view. Waits while the mouse is held on the panel, because a
+/// redraw would interrupt a click or a drag.
+fn update() {
+    let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
+    PANEL.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let panel = slot.get_or_insert_with(|| Panel::new(main));
+        if panel.is_held() {
+            let soon = DispatchTime::NOW.time(HELD_RETRY.as_nanos() as i64);
+            // Without the retry, the next view is drawn all the same.
+            let _ = DispatchQueue::main().after(soon, update);
+            return;
+        }
+        let wanted = WANTED.lock().expect("no code panics with this lock").take();
+        if let Some(view) = wanted
+            && panel.shown.as_ref() != Some(&view)
+        {
+            panel.draw(main, &view);
+            panel.shown = Some(view);
+        }
     });
 }
 
-pub fn hide() {
-    DispatchQueue::main().exec_async(|| {
-        PANEL.with(|slot| {
-            if let Some(panel) = slot.borrow_mut().as_mut() {
-                panel.window.orderOut(None);
-                panel.shown = None;
-            }
-        });
+/// Shrinks to a small pill that says Rino is listening.
+pub fn idle() {
+    show(View {
+        status: "Ready".into(),
+        mute: "Mute",
+        ..View::default()
     });
+}
+
+/// Shows that Rino is muted, with the button to undo it.
+pub fn muted() {
+    show(View {
+        status: "Muted".into(),
+        mute: "Unmute",
+        ..View::default()
+    });
+}
+
+/// Whether the user has muted Rino with the button.
+pub fn is_muted() -> bool {
+    MUTED.load(Ordering::Relaxed)
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+/// The origin of a window whose bottom right is at `corner`, moved if need be so
+/// that all of it is on the screen.
+fn keep_inside(corner: NSPoint, size: NSSize, screen: NSRect) -> NSPoint {
+    let fit = |at: f64, length: f64, from: f64, available: f64| {
+        at.min(from + available - length).max(from)
+    };
+    let (from, available) = (screen.origin, screen.size);
+    NSPoint::new(
+        fit(corner.x - size.width, size.width, from.x, available.width),
+        fit(corner.y, size.height, from.y, available.height),
+    )
 }
 
 impl Panel {
@@ -141,6 +205,7 @@ impl Panel {
         );
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setMovableByWindowBackground(true);
         window.setHasShadow(true);
         // SAFETY: reads a constant exported by AppKit.
         let dark = unsafe { NSAppearanceNameDarkAqua };
@@ -151,6 +216,8 @@ impl Panel {
             window,
             target,
             shown: None,
+            drawn_at: None,
+            dropped_at: None,
         }
     }
 
@@ -165,18 +232,37 @@ impl Panel {
             )
         };
         button.setTag(tag);
+        button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         button
     }
 
-    fn draw(&self, main: MainThreadMarker, view: &View) {
-        // The display with the active window, checked on every update.
-        let screen =
-            NSScreen::mainScreen(main).map_or(rect(0.0, 0.0, 1440.0, 900.0), |s| s.visibleFrame());
-        let inner = WIDTH - PAD * 2.0;
+    fn is_held(&self) -> bool {
+        let (mouse, frame) = (NSEvent::mouseLocation(), self.window.frame());
+        let is_inside = (frame.origin.x..frame.origin.x + frame.size.width).contains(&mouse.x)
+            && (frame.origin.y..frame.origin.y + frame.size.height).contains(&mouse.y);
+        self.window.isVisible() && is_inside && NSEvent::pressedMouseButtons() & 1 == 1
+    }
+
+    fn draw(&mut self, main: MainThreadMarker, view: &View) {
+        let now = self.window.frame();
+        if self.drawn_at.is_some_and(|at| at != now.origin) {
+            let right = now.origin.x + now.size.width;
+            self.dropped_at = Some(NSPoint::new(right, now.origin.y));
+        }
+        // Where it was dropped, or else the display with the active window.
+        let screen = match self.dropped_at {
+            Some(_) => self.window.screen().or_else(|| NSScreen::mainScreen(main)),
+            None => NSScreen::mainScreen(main),
+        };
+        let screen = screen.map_or(rect(0.0, 0.0, 1440.0, 900.0), |s| s.visibleFrame());
+        let is_pill = view.text.is_empty() && view.choices.is_empty();
+        let (width, pad) = if is_pill { (PILL, 8.0) } else { (WIDTH, PAD) };
+        let inner = width - PAD * 2.0;
 
         let body = NSTextField::wrappingLabelWithString(&NSString::from_str(&view.text), main);
         body.setSelectable(false);
-        body.setFont(Some(&NSFont::systemFontOfSize(16.0)));
+        body.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         let measure = || body.sizeThatFits(NSSize::new(inner, f64::MAX)).height;
         let mut text_height = measure();
         let mut rest = view.text.as_str();
@@ -191,10 +277,14 @@ impl Panel {
 
         let choices = ROW * view.choices.len() as f64;
         let choices_gap = if view.choices.is_empty() { 0.0 } else { GAP };
-        let height = PAD * 2.0 + HEADER + GAP + text_height + choices_gap + choices;
+        let height = if is_pill {
+            pad * 2.0 + HEADER
+        } else {
+            PAD * 2.0 + HEADER + GAP + text_height + choices_gap + choices
+        };
         let content = NSVisualEffectView::initWithFrame(
             NSVisualEffectView::alloc(main),
-            rect(0.0, 0.0, WIDTH, height),
+            rect(0.0, 0.0, width, height),
         );
         content.setMaterial(NSVisualEffectMaterial::HUDWindow);
         content.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -205,30 +295,38 @@ impl Panel {
             layer.setMasksToBounds(true);
         }
 
-        let header = height - PAD - HEADER;
+        let header = height - pad - HEADER;
         let dot = NSTextField::labelWithString(&NSString::from_str("●"), main);
-        dot.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
         let colour = if view.is_live {
             NSColor::systemRedColor()
         } else {
             NSColor::tertiaryLabelColor()
         };
         dot.setTextColor(Some(&colour));
-        dot.setFrame(rect(PAD, header, 18.0, 18.0));
+        dot.setFrame(rect(PAD, header + 1.0, 14.0, 14.0));
         content.addSubview(&dot);
         let status = NSTextField::labelWithString(&NSString::from_str(&view.status), main);
-        status.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         status.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        status.setFrame(rect(PAD + 20.0, header, inner - 110.0, 18.0));
         content.addSubview(&status);
-        if !view.cancel.is_empty() {
-            let cancel = self.button(main, view.cancel, CANCEL);
-            cancel.setFrame(rect(WIDTH - PAD - 76.0, header - 3.0, 76.0, HEADER));
-            content.addSubview(&cancel);
+        let mut right = width - pad;
+        for (label, tag) in [(view.cancel, CANCEL), (view.mute, MUTE)] {
+            if !label.is_empty() {
+                let button = self.button(main, label, tag);
+                right -= BUTTON;
+                button.setFrame(rect(right, header - 1.0, BUTTON, HEADER));
+                content.addSubview(&button);
+                right -= 4.0;
+            }
         }
+        status.setFrame(rect(PAD + 14.0, header, right - PAD - 14.0, 16.0));
 
-        body.setFrame(rect(PAD, header - GAP - text_height, inner, text_height));
-        content.addSubview(&body);
+        if !is_pill {
+            body.setFrame(rect(PAD, header - GAP - text_height, inner, text_height));
+            content.addSubview(&body);
+        }
         for (i, choice) in view.choices.iter().enumerate() {
             let button = self.button(main, &format!("{}.  {choice}", i + 1), i as isize);
             let y = PAD + choices - ROW * (i + 1) as f64;
@@ -236,11 +334,36 @@ impl Panel {
             content.addSubview(&button);
         }
 
-        let x = screen.origin.x + (screen.size.width - WIDTH) / 2.0;
-        let frame = rect(x, screen.origin.y + 60.0, WIDTH, height);
+        let corner = self.dropped_at.unwrap_or(NSPoint::new(
+            screen.origin.x + screen.size.width - MARGIN,
+            screen.origin.y + MARGIN,
+        ));
+        let origin = keep_inside(corner, NSSize::new(width, height), screen);
+        let frame = NSRect::new(origin, NSSize::new(width, height));
         self.window.setContentView(Some(&content));
         self.window.setFrame_display(frame, true);
         self.window.invalidateShadow();
         self.window.orderFrontRegardless();
+        self.drawn_at = Some(self.window.frame().origin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_panel_grows_without_leaving_the_screen() {
+        let screen = rect(0.0, 50.0, 1000.0, 700.0);
+        let size = NSSize::new(300.0, 200.0);
+        for (corner, origin) in [
+            ((900.0, 100.0), (600.0, 100.0)), // fits
+            ((150.0, 100.0), (0.0, 100.0)),   // too far left
+            ((900.0, 720.0), (600.0, 550.0)), // too high
+            ((1200.0, 0.0), (700.0, 50.0)),   // off the bottom right
+        ] {
+            let got = keep_inside(NSPoint::new(corner.0, corner.1), size, screen);
+            assert_eq!((got.x, got.y), origin, "{corner:?}");
+        }
     }
 }

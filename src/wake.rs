@@ -19,9 +19,11 @@ const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
 
-/// TinyASR writes "here it's done" for "yeah it's done", so a loose match is
+/// TinyASR is rough: it writes "you're done" for "yeah done". A loose match is
 /// enough to ask Hex, which then has to match properly.
-const LOOSE_MATCH: f64 = 0.6;
+const LOOSE_MATCH: f64 = 0.5;
+/// TinyASR often finds no words at all in clips shorter than this.
+const SHORT_CLIP: usize = RATE * 2;
 
 /// What has been said since the last long silence, kept only in memory.
 #[derive(Default)]
@@ -58,16 +60,17 @@ fn audio_of(clips: &[Clip]) -> Vec<f32> {
     clips.iter().flat_map(|c| &c.audio).copied().collect()
 }
 
-/// Shows the text so far, or nothing if no words were recognised yet.
+/// Shows the text so far, or just the pill if no words were recognised yet.
 fn show(status: String, is_live: bool, text: String) {
     if text.is_empty() {
-        return hud::hide();
+        return hud::idle();
     }
     hud::show(View {
         status,
         is_live,
         text,
         cancel: "Clear",
+        mute: "Mute",
         ..View::default()
     });
 }
@@ -167,7 +170,7 @@ impl<'a> Listener<'a> {
             if hud::take_click() == Some(Click::Cancel) {
                 draft = Draft::default();
                 self.segmenter.ignore_current();
-                hud::hide();
+                hud::idle();
                 tracing::info!("cleared");
                 continue;
             }
@@ -181,11 +184,12 @@ impl<'a> Listener<'a> {
                 last_speech = Instant::now();
                 if is_hex_dictating || self.hex.is_dictating().await? {
                     draft = Draft::default();
-                    hud::hide();
+                    hud::idle();
                     continue;
                 }
                 let rough = tiny.transcribe(&audio)?;
-                let may_be_finished = may_be_finished(&rough, self.config);
+                let may_be_finished = may_be_finished(&rough, self.config)
+                    || (rough.is_empty() && audio.len() < SHORT_CLIP);
                 draft.add(Clip { audio, rough }, self.config.max_capture_seconds);
                 if may_be_finished {
                     show("Finishing…".into(), false, draft.text(""));
@@ -203,7 +207,7 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
             } else if !is_speaking && !draft.clips.is_empty() && last_speech.elapsed() > gap {
                 draft = Draft::default();
-                hud::hide();
+                hud::idle();
             }
             tokio::time::sleep(POLL).await;
         }
@@ -212,19 +216,27 @@ impl<'a> Listener<'a> {
     /// Has Hex transcribe the draft. `None` when it isn't finished after all.
     async fn confirm(&self, draft: &Draft) -> Result<Option<Message>> {
         let config = self.config;
-        let is_stop = |text: &str| ends_with(text, &config.stop_phrase, config.match_threshold);
+        let is_stop = |text: &str| phrases::strip_stop(text, config).is_some();
         let is_abort = |text: &str| ends_with(text, &config.abort_phrase, config.match_threshold);
-        let mut text = self.hex.transcribe(&audio_of(&draft.clips)).await?;
-        if !is_stop(&text)
-            && !is_abort(&text)
-            && let Some((last, earlier)) = draft.clips.split_last()
-            && !earlier.is_empty()
-        {
-            // Hex hears a short phrase better when it stands alone.
-            let last = self.hex.transcribe(&last.audio).await?;
-            if is_stop(&last) || is_abort(&last) {
-                text = format!("{} {last}", self.hex.transcribe(&audio_of(earlier)).await?);
-            }
+        let ends = |text: &str| is_stop(text) || is_abort(text);
+        let Some((last, earlier)) = draft.clips.split_last() else {
+            return Ok(None);
+        };
+        let ending = self.hex.transcribe(&last.audio).await?;
+        // Don't redo a long message for every cough.
+        if !ends(&ending) && (earlier.is_empty() || last.rough.is_empty()) {
+            return Ok(None);
+        }
+        let mut text = ending;
+        if !earlier.is_empty() {
+            // Hex does better with the whole message than with its pieces,
+            // unless it then loses the ending.
+            let whole = self.hex.transcribe(&audio_of(&draft.clips)).await?;
+            text = if ends(&whole) || !ends(&text) {
+                whole
+            } else {
+                format!("{} {text}", self.hex.transcribe(&audio_of(earlier)).await?)
+            };
         }
         if is_abort(&text) {
             return Ok(Some(Message::Aborted));
@@ -289,10 +301,9 @@ mod tests {
     fn rough_transcripts_are_matched_loosely() {
         let config = Config::parse("").unwrap();
         for text in [
-            "Yeah, it's done.",
-            "Fix the login bug, here it's done.",
-            "Fix the login bug, yellow it's done.",
-            "Fix the loved in bug. You know it's done.",
+            "Yeah, done.",
+            "Fix the login bug, you're done.",
+            "Fix the login box, ya done.",
             "Delete it. Cancel prompt.",
         ] {
             assert!(may_be_finished(text, &config), "{text}");

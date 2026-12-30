@@ -25,8 +25,12 @@ start_phrase_alone = [
     "here i know", "here we know", "hey you know", "hey we know", "hey i know",
     "here you know", "pay rhino", "we know", "why no",
 ]
-# Must match Hex's own stop phrase (`hex settings get labs.stop_phrase_text`).
-stop_phrase = "yeah it's done"
+# Ends a message. Matched word for word, because close misses such as "yeah, gone"
+# are ordinary speech. With require_start_phrase it must also be Hex's own stop
+# phrase (`hex settings get labs.stop_phrase_text`).
+stop_phrase = "yeah done"
+# Other ways Hex writes your stop phrase.
+stop_phrase_variants = ["ya done", "yadan"]
 # Said just before the stop phrase, this throws the dictation away.
 abort_phrase = "cancel prompt"
 # How alike heard and configured phrases must be, 0.0 to 1.0.

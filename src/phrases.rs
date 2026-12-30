@@ -77,6 +77,13 @@ pub fn strip_suffix<'a>(text: &'a str, phrase: &str, threshold: f64) -> Option<&
     })
 }
 
+/// The text before the stop phrase when `text` ends with exactly that.
+pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
+    std::iter::once(&config.stop_phrase)
+        .chain(&config.stop_phrase_variants)
+        .find_map(|phrase| strip_suffix(text, phrase, 1.0))
+}
+
 fn after(text: &str, heard: &[Word], k: usize) -> String {
     text[heard[k - 1].span.end..]
         .trim_start_matches(|c: char| {
@@ -295,6 +302,27 @@ mod tests {
         );
         assert_eq!(strip_suffix("", "ship it", 0.85), None);
         assert_eq!(strip_suffix("ship it", "ship it", 0.85), Some(""));
+    }
+
+    #[test]
+    fn stop_phrase_must_match_word_for_word() {
+        let c = config();
+        for text in [
+            "Fix it. Yeah, done.",
+            "Fix it. Yeah done",
+            "Fix it. Ya done.",
+        ] {
+            assert_eq!(strip_stop(text, &c), Some("Fix it."), "{text}");
+        }
+        for text in [
+            "Yeah, gone.",
+            "Yeah, one.",
+            "Yeah, I'm done.",
+            "Is it done?",
+            "Yeah, don't",
+        ] {
+            assert_eq!(strip_stop(text, &c), None, "{text}");
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl Tiny {
 mod tests {
     #[test]
     fn silence_has_no_words() {
-        let tiny = super::Tiny::new(vec!["yeah it's done".into()]).unwrap();
+        let tiny = super::Tiny::new(vec!["yeah done".into()]).unwrap();
         assert_eq!(tiny.transcribe(&[0.0; 16_000]).unwrap(), "");
     }
 }

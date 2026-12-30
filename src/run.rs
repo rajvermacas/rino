@@ -46,6 +46,13 @@ fn play(chime: Chime) {
     }
 }
 
+/// Waits until the mute button is on, or off.
+async fn until_muted(muted: bool) {
+    while hud::is_muted() != muted {
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// What to paste, and where the user said it should go.
 struct Message {
     text: String,
@@ -107,34 +114,48 @@ impl App {
                     self.config.stop_phrase
                 );
             }
-            // The listener is dropped here, which releases the microphone.
-            let wake = match Listener::open(&self.config, &self.hex, &mut vad) {
-                Ok(mut listener) if self.config.require_start_phrase => {
-                    listener.wait_for_start().await.map(Some)
+            hud::idle();
+            let listen = async {
+                let mut listener = Listener::open(&self.config, &self.hex, &mut vad)?;
+                if self.config.require_start_phrase {
+                    return listener.wait_for_start().await.map(Some);
                 }
-                Ok(mut listener) => listener.wait_for_message(&tiny).await.map(|m| match m {
+                Ok(match listener.wait_for_message(&tiny).await? {
                     wake::Message::Finished(wake) => Some(wake),
                     wake::Message::Aborted => None,
-                }),
-                Err(e) => Err(e),
+                })
+            };
+            // Either way the listener is dropped, which releases the microphone.
+            let wake = tokio::select! {
+                biased;
+                () = until_muted(true) => {
+                    tracing::info!("muted");
+                    hud::muted();
+                    until_muted(false).await;
+                    tracing::info!("unmuted");
+                    continue;
+                }
+                wake = listen => wake,
             };
             let wake = match wake {
                 Ok(Some(wake)) => wake,
                 Ok(None) => {
                     tracing::info!("dropped what was said");
-                    hud::hide();
                     play(Chime::Canceled);
                     continue;
                 }
                 Err(e) => {
                     tracing::warn!("{e:#}; retrying");
-                    hud::hide();
+                    hud::show(View {
+                        status: "Not listening".into(),
+                        ..View::default()
+                    });
                     sleep(Duration::from_secs(2)).await;
                     continue;
                 }
             };
             let sent = self.handle(wake, &mut vad).await;
-            hud::hide();
+            hud::idle();
             match sent {
                 Ok(()) => {
                     self.step(Event::Sent)?;
@@ -219,7 +240,7 @@ impl App {
     async fn take_message(&mut self, wake: Wake, vad: &mut Silero) -> Result<Option<Message>> {
         let threshold = self.config.match_threshold;
         let mut ask = false;
-        let one_breath = phrases::strip_suffix(&wake.rest, &self.config.stop_phrase, threshold);
+        let one_breath = phrases::strip_stop(&wake.rest, &self.config);
         let text = if let Some(text) = one_breath {
             self.step(Event::WakeWithText)?;
             text.to_owned()
@@ -231,8 +252,7 @@ impl App {
             self.step(Event::Transcript)?;
             ask = timed_out;
             // Hex removes its stop phrase only when it was the one to hear it.
-            let heard = phrases::strip_suffix(&heard, &self.config.stop_phrase, threshold)
-                .unwrap_or(&heard);
+            let heard = phrases::strip_stop(&heard, &self.config).unwrap_or(&heard);
             format!("{} {heard}", wake.rest)
         };
         if phrases::strip_suffix(&text, &self.config.abort_phrase, threshold).is_some() {
@@ -262,6 +282,11 @@ impl App {
         } else {
             None
         };
+        hud::show(View {
+            status: "Recording".into(),
+            is_live: true,
+            ..View::default()
+        });
         let mut dictation = std::pin::pin!(self.hex.dictate());
         let mut limit = std::pin::pin!(sleep(Duration::from_secs(self.config.max_capture_seconds)));
         let mut timed_out = false;
@@ -293,7 +318,7 @@ impl App {
                             self.hex.cancel().await?;
                             bail!("aborted by voice");
                         }
-                        if ends_with(&self.config.stop_phrase) {
+                        if phrases::strip_stop(&text, &self.config).is_some() {
                             // Hex may have heard it first and stopped already.
                             if let Err(e) = self.hex.stop().await {
                                 tracing::debug!("{e:#}");

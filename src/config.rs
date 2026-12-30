@@ -17,6 +17,7 @@ pub struct Config {
     #[serde(skip)]
     pub learned: Vec<String>,
     pub stop_phrase: String,
+    pub stop_phrase_variants: Vec<String>,
     pub abort_phrase: String,
     pub match_threshold: f64,
     pub listen_during_capture: bool,
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.stop_phrase, "yeah it's done");
+        assert_eq!(c.stop_phrase, "yeah done");
         assert_eq!(c.hex.wake_model, "parakeet_unified_en");
         assert!(c.jev.enabled);
     }

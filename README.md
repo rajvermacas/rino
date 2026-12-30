@@ -5,10 +5,13 @@ Hands-free dictation into any Mac app, on top of [Hex](https://github.com/anomal
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Just talk, then say **"yeah it's done"**. A panel shows all you have said so far, with
+Just talk, then say **"yeah done"**. A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase the panel
 shows the final text and where it is going for 2.5 seconds, then Rino pastes it and
 presses Return. Say "cancel" to stop it.
+
+A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
+Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
 
 A message is everything said since the last 10 seconds of silence, up to 3 minutes.
 Speech that isn't followed by the stop phrase is dropped. To start with "Hey Rino"
@@ -19,7 +22,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | "Write it in my Claude Code session in VS Code, fix the login bug" | Jev picks the window and removes the instruction |
 | no destination | goes to the focused input |
 | "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias, without asking Jev |
-| "... cancel prompt, yeah it's done" | throws the dictation away |
+| "... cancel prompt, yeah done" | throws the dictation away |
 | "pin claude" / "unpin" (then the stop phrase) | keeps sending to one alias |
 | "cancel", or a number when asked | answers the preview |
 
