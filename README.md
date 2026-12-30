@@ -14,7 +14,9 @@ presses Return. Say "cancel" to stop it.
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
 
-If Rino misses the stop phrase, press **Send** in the panel instead.
+"Send the prompt now", "the prompt is completed" and "end of prompt" work too, as a
+sentence of their own. If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
+text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
 English letters: "ise theek kar do".

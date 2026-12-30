@@ -25,15 +25,21 @@ start_phrase_alone = [
     "here i know", "here we know", "hey you know", "hey we know", "hey i know",
     "here you know", "pay rhino", "we know", "why no",
 ]
-# Ends a message. Matched word for word, because close misses such as "yeah, gone"
-# are ordinary speech. With require_start_phrase it must also be Hex's own stop
+# Ends a message when its last words sound like this, however they are spelled:
+# "yeh dan" counts too. With require_start_phrase it must also be Hex's own stop
 # phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
-# Other ways your stop phrase gets written, also by the Hindi model.
-stop_phrase_variants = [
-    "ya done", "yah done", "yeh done", "ye done",
-    "ya dan", "yah dan", "yeh dan", "ye dan", "yeah dan",
-    "ya dun", "yah dun", "yeh dun", "ye dun", "yeah dun",
+# Other phrases that do the same.
+stop_phrase_variants = ["yeah it's done", "yads done"]
+# These also end a message, but only as a sentence of their own, so that "don't
+# send the prompt" doesn't.
+send_phrases = [
+    "send the prompt", "send the prompt now", "send prompt", "send prompt now",
+    "send a prompt", "send a prompt now", "send this prompt", "send this prompt now",
+    "sent the prompt", "sent the prompt now", "send it now",
+    "the prompt is complete", "the prompt is completed", "the prompt is done",
+    "prompt complete", "prompt completed",
+    "end of prompt", "end of the prompt", "end prompt",
 ]
 # Said just before the stop phrase, this throws the dictation away.
 abort_phrase = "cancel prompt"

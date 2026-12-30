@@ -7,6 +7,7 @@ mod pin;
 mod romanize;
 mod router;
 mod run;
+mod sound;
 mod state;
 mod tiny;
 mod vad;

@@ -8,9 +8,10 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
     NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent,
-    NSFont, NSLineBreakMode, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
-    NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSFont, NSLineBreakMode, NSPanel, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScreen, NSStatusWindowLevel, NSTextField,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
@@ -22,10 +23,10 @@ use std::{
     time::Duration,
 };
 
-const WIDTH: f64 = 360.0;
+const WIDTH: f64 = 384.0;
 /// The width when there is no text to show.
 const PILL: f64 = 170.0;
-const BUTTON: f64 = 56.0;
+const BUTTON: f64 = 48.0;
 const PAD: f64 = 14.0;
 /// Distance from the right and bottom edges of the screen.
 const MARGIN: f64 = 16.0;
@@ -38,6 +39,7 @@ const NOTHING: isize = -1;
 const CANCEL: isize = -2;
 const MUTE: isize = -3;
 const SEND: isize = -4;
+const COPY: isize = -5;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -89,6 +91,11 @@ define_class!(
             match sender.tag() {
                 MUTE => {
                     MUTED.fetch_xor(true, Ordering::Relaxed);
+                }
+                COPY => {
+                    if copy_text() {
+                        sender.setTitle(&NSString::from_str("Copied"));
+                    }
                 }
                 tag => CLICKED.store(tag, Ordering::Relaxed),
             }
@@ -171,6 +178,21 @@ pub fn muted() {
 /// Whether the user has muted Rino with the button.
 pub fn is_muted() -> bool {
     MUTED.load(Ordering::Relaxed)
+}
+
+/// Puts all of the panel's text on the clipboard, also what didn't fit on it.
+fn copy_text() -> bool {
+    PANEL.with_borrow(|panel| {
+        let Some(view) = panel.as_ref().and_then(|p| p.shown.as_ref()) else {
+            return false;
+        };
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        // SAFETY: the constant is set by AppKit, which is loaded.
+        board.setString_forType(&NSString::from_str(&view.text), unsafe {
+            NSPasteboardTypeString
+        })
+    })
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
@@ -330,7 +352,19 @@ impl Panel {
         content.addSubview(&status);
         let mut right = width - pad;
         let send = if view.can_send { "Send" } else { "" };
-        for (label, tag) in [(send, SEND), (view.cancel, CANCEL), (view.mute, MUTE)] {
+        // Not while pasting, which uses the clipboard itself.
+        let is_pasting = view.is_busy && view.cancel.is_empty();
+        let copy = if view.text.is_empty() || is_pasting {
+            ""
+        } else {
+            "Copy"
+        };
+        for (label, tag) in [
+            (send, SEND),
+            (view.cancel, CANCEL),
+            (copy, COPY),
+            (view.mute, MUTE),
+        ] {
             if !label.is_empty() {
                 let button = self.button(main, label, tag);
                 right -= BUTTON;

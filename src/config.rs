@@ -18,6 +18,7 @@ pub struct Config {
     pub learned: Vec<String>,
     pub stop_phrase: String,
     pub stop_phrase_variants: Vec<String>,
+    pub send_phrases: Vec<String>,
     pub abort_phrase: String,
     pub match_threshold: f64,
     pub listen_during_capture: bool,

@@ -1,6 +1,6 @@
 //! Fuzzy phrase matching that leaves the surrounding text untouched.
 
-use crate::config::Config;
+use crate::{config::Config, sound};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -77,19 +77,32 @@ pub fn strip_suffix<'a>(text: &'a str, phrase: &str, threshold: f64) -> Option<&
     })
 }
 
-/// The text before the stop phrase when `text` ends with exactly that, once or
-/// several times.
+/// The text before the stop phrase, or a send phrase, when the last words of
+/// `text` sound like that, once or several times.
 pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
     let strip = |text: &'a str| {
         std::iter::once(&config.stop_phrase)
             .chain(&config.stop_phrase_variants)
-            .find_map(|phrase| strip_suffix(text, phrase, 1.0))
+            .find_map(|phrase| sound::strip_suffix(text, phrase))
+            .or_else(|| {
+                let phrases = config.send_phrases.iter();
+                phrases
+                    .filter_map(|phrase| sound::strip_suffix(text, phrase))
+                    .find(|rest| is_sentence_start(text, rest.len()))
+            })
+            .map(|rest| rest.trim_end_matches([',', ' ', '-', '–', '—']))
     };
     let mut rest = strip(text)?;
     while let Some(shorter) = strip(rest) {
         rest = shorter;
     }
     Some(rest)
+}
+
+/// Whether a new sentence, or part of one after a comma, starts at `at`.
+fn is_sentence_start(text: &str, at: usize) -> bool {
+    let ends = |c: char| matches!(c, '.' | '?' | '!' | '…' | ',' | '-' | '–' | '—');
+    text[..at].chars().next_back().is_none_or(ends) || text[at..].trim_start().starts_with(ends)
 }
 
 fn after(text: &str, heard: &[Word], k: usize) -> String {
@@ -313,7 +326,31 @@ mod tests {
     }
 
     #[test]
-    fn stop_phrase_must_match_word_for_word() {
+    fn send_phrases_must_be_a_sentence_of_their_own() {
+        let c = config();
+        for text in [
+            "Fix it. Send the prompt now.",
+            "Fix it. The prompt is completed. End of prompt.",
+            "Fix it. End of prompt. yeh dan. Yeah, it's done.",
+            "Fix it. Yads done.",
+        ] {
+            assert_eq!(strip_stop(text, &c), Some("Fix it."), "{text}");
+        }
+        assert_eq!(strip_stop("Fix it, send the prompt", &c), Some("Fix it"));
+        assert_eq!(strip_stop("End of prompt.", &c), Some(""));
+        for text in [
+            "Don't send the prompt.",
+            "Add a button to send the prompt",
+            "The prompt is not completed.",
+            "Is this the end of the prompt?",
+            "Send the prompt to Claude.",
+        ] {
+            assert_eq!(strip_stop(text, &c), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn stop_phrase_must_be_the_last_words() {
         let c = config();
         for text in [
             "Fix it. Yeah, done.",
