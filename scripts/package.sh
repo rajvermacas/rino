@@ -42,4 +42,6 @@ function run([icon, file]) {
         throw new Error("could not set the icon of " + file);
 }
 EOF
+# A second Rino would show up in Spotlight next to the installed one.
+rm -r dist/Rino.app
 echo "built dist/Rino.pkg"
