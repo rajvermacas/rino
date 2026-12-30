@@ -184,9 +184,10 @@ impl<'a> Listener<'a> {
         self.segmenter.current().is_some()
     }
 
+    /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.tiny {
-            Some(tiny) => tiny.transcribe(audio, tiny.language(audio, Some(Language::English))),
+            Some(tiny) => tiny.transcribe_command(audio),
             None => self.hex.transcribe(audio).await,
         }
     }
@@ -307,12 +308,6 @@ impl<'a> Listener<'a> {
     }
 
     fn finish(&self, said: &str) -> Message {
-        hud::show(View {
-            status: "Choosing the window…".into(),
-            is_busy: true,
-            text: said.to_owned(),
-            ..View::default()
-        });
         let text = format!("{said} {}", self.config.stop_phrase);
         Message::Finished(phrases::match_start(&text, self.config).unwrap_or(Wake {
             alias: None,

@@ -7,9 +7,9 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
 Just talk, then say **"yeah done"**. A panel shows all you have said so far, with
-a red dot while Rino hears you; "Clear" starts over. After the stop phrase the panel
-shows the final text and where it is going for 2.5 seconds, then Rino pastes it and
-presses Return. Say "cancel" to stop it.
+a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
+chooses the window, pastes the text and presses Return, without waiting. Until it
+pastes, "cancel" or the Cancel button stops it.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**, and drops anything not yet sent.

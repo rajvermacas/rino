@@ -61,6 +61,16 @@ impl Tiny {
         }
     }
 
+    /// Transcribes a short English command. The English model often finds no
+    /// words in a single one like "cancel"; the Hindi model does.
+    pub fn transcribe_command(&self, samples: &[f32]) -> Result<String> {
+        let text = self.transcribe(samples, Language::English)?;
+        if text.is_empty() {
+            return self.transcribe(samples, Language::Hindi);
+        }
+        Ok(text)
+    }
+
     /// Transcribes 16 kHz mono audio. Hindi comes out in English letters.
     pub fn transcribe(&self, samples: &[f32], language: Language) -> Result<String> {
         let (models, code) = match language {

@@ -248,7 +248,7 @@ pub fn choice(text: &str, count: usize) -> Option<usize> {
     let heard: Vec<&str> = heard.iter().map(|w| w.norm.as_str()).collect();
     let (word, announced) = match heard[..] {
         [word] => (word, false),
-        ["number" | "option", word] => (word, true),
+        ["number" | "nambar" | "option", word] => (word, true),
         _ => return None,
     };
     let n = match word {
@@ -515,6 +515,7 @@ mod tests {
         assert_eq!(pin_command("unpin", &c), Some(Pin::Clear));
         assert_eq!(pin_command("pin claude to the wall", &c), None);
         assert_eq!(choice("Number two.", 3), Some(1));
+        assert_eq!(choice("nambar 2.", 5), Some(1));
         assert_eq!(choice("number to", 3), Some(1));
         assert_eq!(choice("to", 3), None);
         assert_eq!(choice("four", 3), None);

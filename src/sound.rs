@@ -33,6 +33,8 @@ fn key(word: &str) -> String {
             ('c', Some('e' | 'i' | 'y')) | ('z', _) => 'S',
             ('c' | 'q' | 'g', _) => 'K',
             ('v', _) => 'F',
+            // "prompt" and "pront" are hard to tell apart.
+            ('m', Some('p' | 't')) => 'N',
             // Nobody says the "p" of "prompt".
             ('p', Some('t')) => continue,
             (c, _) => c.to_ascii_uppercase(),
@@ -84,6 +86,7 @@ mod tests {
             assert_eq!(strip_suffix(&text, "yeah done"), Some("Fix it."), "{text}");
         }
         assert!(strip_suffix("and of promt", "end of prompt").is_some());
+        assert!(strip_suffix("Send the pront now", "send the prompt now").is_some());
     }
 
     #[test]

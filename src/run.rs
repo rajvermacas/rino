@@ -10,7 +10,7 @@ use crate::{
         window,
     },
     phrases::{self, Pin, Wake},
-    pin, router,
+    pin, router, sound,
     state::{Event, State},
     tiny::Tiny,
     vad::Silero,
@@ -23,7 +23,6 @@ use tokio::time::{Instant, sleep};
 const MAX_CHOICES: usize = 5;
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
-const HEAR_OUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Chime {
@@ -181,17 +180,32 @@ impl App {
             self.step(Event::TargetsReady)?;
             return self.step(Event::Approved);
         };
+        hud::take_click();
+        hud::show(View {
+            status: "Choosing the window…".into(),
+            is_busy: true,
+            text: message.text.clone(),
+            cancel: "Cancel",
+            ..View::default()
+        });
         let targets = ax::scrape();
         let pinned = pin::current(&self.config)?;
         let candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
-        let decision = router::decide(
+        let deciding = router::decide(
             &self.config,
             message.alias.as_deref(),
             pinned.as_deref(),
             &message.text,
             &candidates,
-        )
-        .await?;
+        );
+        let decision = tokio::select! {
+            biased;
+            decision = deciding => decision?,
+            Err(canceled) = self.wait_for_answer(0, vad) => return Err(canceled),
+        };
+        if hud::take_click() == Some(Click::Cancel) {
+            bail!("canceled");
+        }
         self.step(Event::TargetsReady)?;
 
         let chosen = decision
@@ -210,7 +224,6 @@ impl App {
             (Some(d), Some(target))
                 if !message.ask && router::is_sure(&self.config, d, &target.info) =>
             {
-                self.preview(target, &text, vad).await?;
                 target
             }
             _ => {
@@ -355,22 +368,6 @@ impl App {
         }
     }
 
-    /// Shows where the text is going. Returns once the countdown runs out.
-    async fn preview(&self, target: &Target, text: &str, vad: &mut Silero) -> Result<()> {
-        hud::take_click();
-        hud::show(View {
-            status: format!("Sending to {}", target.info.display()),
-            is_busy: true,
-            text: text.to_owned(),
-            cancel: "Cancel",
-            ..View::default()
-        });
-        let countdown = Duration::from_millis(self.config.preview_countdown_ms);
-        self.wait_for_answer(0, Some(countdown), vad)
-            .await
-            .map(drop)
-    }
-
     /// Holds the text until the user picks one of the numbered targets.
     async fn ask<'t>(
         &self,
@@ -393,22 +390,13 @@ impl App {
             cancel: "Cancel",
             ..View::default()
         });
-        match self.wait_for_answer(choices.len(), None, vad).await? {
-            Some(i) => Ok(choices[i]),
-            None => bail!("no target was picked"),
-        }
+        let picked = self.wait_for_answer(choices.len(), vad).await?;
+        Ok(choices[picked])
     }
 
-    /// Waits for a click or a spoken number, for as long as it takes if there is
-    /// no time limit. `None` when the time runs out;
-    /// an error when canceled.
-    async fn wait_for_answer(
-        &self,
-        choices: usize,
-        time: Option<Duration>,
-        vad: &mut Silero,
-    ) -> Result<Option<usize>> {
-        let started = Instant::now();
+    /// Waits for a click or a spoken number, for as long as it takes. An error
+    /// when canceled.
+    async fn wait_for_answer(&self, choices: usize, vad: &mut Silero) -> Result<usize> {
         let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
@@ -417,17 +405,9 @@ impl App {
                 Some(Click::Cancel) => bail!("canceled"),
                 Some(Click::Choice(i)) if i < choices => {
                     tracing::info!("picked {} by click", i + 1);
-                    return Ok(Some(i));
+                    return Ok(i);
                 }
                 _ => {}
-            }
-            if let Some(time) = time {
-                let talking = listener.as_ref().is_some_and(Listener::is_hearing_speech);
-                // Someone still talking may be saying "cancel", so hear them out.
-                let time = if talking { time + HEAR_OUT } else { time };
-                if started.elapsed() >= time {
-                    return Ok(None);
-                }
             }
             let Some(open) = &mut listener else {
                 sleep(Duration::from_millis(50)).await;
@@ -436,17 +416,17 @@ impl App {
             match open.hear_within(Duration::from_millis(100)).await {
                 Ok(Some(text)) => {
                     let said = |phrase: &str| {
-                        phrases::strip_suffix(&text, phrase, self.config.match_threshold)
-                            // A question may stay up during a chat, so then
+                        sound::strip_suffix(&text, phrase)
+                            // A question may stay up during a chat, so
                             // "cancel" must be all that was said.
-                            .is_some_and(|before| time.is_some() || before.is_empty())
+                            .is_some_and(str::is_empty)
                     };
                     if said("cancel") || said(&self.config.abort_phrase) {
                         bail!("canceled by voice");
                     }
                     if let Some(i) = phrases::choice(&text, choices) {
                         tracing::info!("picked {} by voice", i + 1);
-                        return Ok(Some(i));
+                        return Ok(i);
                     }
                 }
                 Ok(None) => {}
