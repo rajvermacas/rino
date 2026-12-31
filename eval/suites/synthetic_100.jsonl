@@ -1,0 +1,100 @@
+{"id": "synthetic_100-000", "text": "I want you to check the logs and tell me what happened because", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-001", "text": "There are three things I want to cover. First", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-002", "text": "The reason the build fails is that", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-003", "text": "Can you open the file and look at the", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-004", "text": "I was thinking we should go to", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-005", "text": "Please check whether the server is", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-006", "text": "So basically the problem is with the", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-007", "text": "First we need to install the dependencies, then", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-008", "text": "Hold on, let me think for a second.", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-009", "text": "Wait, give me a moment.", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-010", "text": "Mujhe yeh check karna hai ki", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-011", "text": "Do cheezein hain. Pehli", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-012", "text": "I mean the engine, how can we make it better? For example", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-013", "text": "The value should be set to", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-014", "text": "The plan is the following.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-015", "text": "There are three things I want to cover.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-016", "text": "Here is what I think.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-017", "text": "Let me explain.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-018", "text": "I have two points to make.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-019", "text": "So the steps are as follows.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-020", "text": "I want to tell you something.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-021", "text": "Mujhe do baatein karni hain.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-022", "text": "Let me tell you what happened.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-023", "text": "I want you to check the logs and tell me what happened.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-024", "text": "What is the weather in Delhi?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-025", "text": "Close the door.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-026", "text": "I wanted to ask you something, but anyway, let's move on to the next topic.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-027", "text": "I need to understand how this works.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-028", "text": "Can you fix the login bug in the auth file?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-029", "text": "The tests are passing now.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-030", "text": "Actually, never mind, forget it.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-031", "text": "First, open the settings. Then, click on privacy.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-032", "text": "Mujhe yeh code samajhna hai.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-033", "text": "Yeh kaam nahi kar raha, please check karo.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-034", "text": "I was going to say something else, but I forgot.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-035", "text": "Okay, that's fine, continue.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-036", "text": "The build failed because the config was wrong.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-037", "text": "Fix the login bug and send it now.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-038", "text": "That's everything from my side.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-039", "text": "Okay, yeah, done.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-040", "text": "The prompt is completed.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-041", "text": "That's all, send the prompt.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-042", "text": "I want to tell you about the new feature and how it", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-043", "text": "Can you help me with a small", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-044", "text": "The issue happens when I try to", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-045", "text": "We should probably update the readme before we", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-046", "text": "My plan is to first check the config and", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-047", "text": "I need you to write a function that takes the input and returns", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-048", "text": "Okay, let me describe it. The user opens the app and then", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-049", "text": "The main problem, as I see it, is", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-050", "text": "Wait, I am still thinking about the right word.", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-051", "text": "Give me a second to think.", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-052", "text": "Mujhe do cheezein batani hain. Pehli baat yeh hai ki", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-053", "text": "Yeh code ka issue yeh hai ki", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-054", "text": "Actually, before that, I wanted to mention the", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-055", "text": "So the difference between these two approaches is", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-056", "text": "If the build fails, then we should", "state": "cut", "split": "tune"}
+{"id": "synthetic_100-057", "text": "Here are the two options.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-058", "text": "I will walk you through the issue.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-059", "text": "Let me describe the problem.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-060", "text": "The reason is as follows.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-061", "text": "I want to walk you through my concerns.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-062", "text": "First of all, let me explain the context.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-063", "text": "I want you to know what happened yesterday.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-064", "text": "Mujhe ek baat batani hai.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-065", "text": "There is something I need to tell you.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-066", "text": "Let me tell you how it works.", "state": "open", "split": "tune"}
+{"id": "synthetic_100-067", "text": "Please summarize the changes in this file.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-068", "text": "Why is the server returning a 500 error?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-069", "text": "I think this approach is better than the previous one.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-070", "text": "Let's schedule the meeting for tomorrow morning.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-071", "text": "The code compiles and all tests pass.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-072", "text": "Can you explain this function in simple terms?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-073", "text": "I don't want to change anything right now.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-074", "text": "Oops, wrong file. I meant the other one.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-075", "text": "The error started after I updated the dependencies.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-076", "text": "We need to add tests for the new feature.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-077", "text": "Do not make any changes to the project.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-078", "text": "Sorry, I misspoke. Please use the second option.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-079", "text": "Write a short email to the team about the release.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-080", "text": "I tried restarting the app, but it still crashes.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-081", "text": "This is the final version of the document.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-082", "text": "It works on my machine and on the staging server.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-083", "text": "Mujhe is file ka explanation chahiye.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-084", "text": "Pehle test chalao, phir batao kya hua.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-085", "text": "Yeh error update ke baad aaya hai.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-086", "text": "Kya aap is function ko samjha sakte hain?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-087", "text": "Okay, understood. Please continue with the plan.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-088", "text": "I was thinking about the old design, but I like the new one better.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-089", "text": "The user wants to log in with Google.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-090", "text": "Can you make the button blue instead of green?", "state": "done", "split": "tune"}
+{"id": "synthetic_100-091", "text": "Thanks, that is exactly what I needed.", "state": "done", "split": "tune"}
+{"id": "synthetic_100-092", "text": "Send this prompt now.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-093", "text": "Send it.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-094", "text": "Yeah, send it.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-095", "text": "I'm done, send the message.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-096", "text": "The prompt is done.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-097", "text": "End of prompt.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-098", "text": "That's all from me, send it.", "state": "send", "split": "tune"}
+{"id": "synthetic_100-099", "text": "Bhej do.", "state": "send", "split": "tune"}
