@@ -29,6 +29,7 @@ Answer only with a JSON array. Each step is one of:
 {"do": "..."} is one action in the window in front then: open an app, click one thing, or write into one box. Use the speaker's words, but make each step clear by itself, without "it" or "one of them".
 A search is one step, not a click and a typing. Leave out opening a browser if a website follows and no browser is named. Never add steps that were not asked for.
 "open Chrome, go to wikipedia and look up tigers" -> [{"do":"open Chrome"},{"site":"https://www.wikipedia.org"},{"do":"search for tigers"}]
+"open Reddit and look for cat pictures" -> [{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
 /// More is a misunderstanding.
@@ -73,9 +74,16 @@ pub async fn write(
 
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &Value) -> Result<String> {
+    let model = settings::model();
+    // Reasoning only makes DeepSeek slower here. Not every model can do without.
+    let effort = if model.starts_with("deepseek") {
+        "none"
+    } else {
+        "low"
+    };
     let body = json!({
-        "model": settings::model(),
-        "reasoning_effort": "low",
+        "model": model,
+        "reasoning_effort": effort,
         "max_tokens": 1500,
         "messages": [
             {"role": "system", "content": prompt},
