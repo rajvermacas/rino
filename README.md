@@ -110,8 +110,8 @@ Rino also does things in the current window, without asking first:
 
 This can delete, buy or post something if you say so, or if Rino misunderstands you.
 
-To tell these apart, Rino sends the first sentence of each message, up to 60 words, to
-OpenRouter as soon as it is spoken, with a picture of that one window and the names of
+To tell these apart, Rino sends the first words of each message, up to the first pause, to
+OpenRouter as soon as they are spoken, with a picture of that one window and the names of
 its boxes and buttons. macOS asks once to allow Screen Recording; without it Rino goes
 by the names alone. The picture is never written to disk.
 

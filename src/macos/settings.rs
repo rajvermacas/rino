@@ -334,13 +334,13 @@ impl Settings {
             heading(main, "OpenRouter API key", 270.0),
             small_print(
                 main,
-                "For Jev, which decides what you want and where. Kept in your Mac's keychain.",
+                "For Jev, which decides what to do and where. Kept in the keychain.",
                 246.0,
             ),
             heading(main, "Writing model", 162.0),
             small_print(
                 main,
-                "Writes the text when you say “comment great video”. Uses your OpenCode key:",
+                "Writes text for boxes, such as a comment. Your OpenCode key:",
                 108.0,
             ),
         ];

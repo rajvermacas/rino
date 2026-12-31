@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 /// Speech this long is checked before it ends. Without the start phrase the
 /// rest is never transcribed.
 const EARLY_CHECK: usize = RATE * 2;
-/// A longer first sentence is a message.
-const MAX_COMMAND_WORDS: usize = 60;
 const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
@@ -449,8 +447,7 @@ impl<'a> Listener<'a> {
     /// that the words are kept.
     async fn carry_out(&self, window: Option<&Focus>, said: &str) -> bool {
         let jev = &self.config.jev;
-        let is_long = said.split_whitespace().count() > MAX_COMMAND_WORDS;
-        if said.is_empty() || is_long || !jev.enabled || jev.on_this_mac {
+        if said.is_empty() || !jev.enabled || jev.on_this_mac {
             return false;
         }
         self.try_to_carry_out(window, said)
@@ -467,6 +464,7 @@ impl<'a> Listener<'a> {
         let window = window.filter(|w| w.is_current());
         let targets = window.map(Focus::targets).unwrap_or_default();
         let picture = window.and_then(|w| screen::picture(w.pid()));
+        tracing::info!("asking Jev, picture: {}", picture.is_some());
         let title = window.map(Focus::title).unwrap_or_default();
         let app = window.map_or("", Focus::app_name);
         let scene = Scene {
