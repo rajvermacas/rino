@@ -4,6 +4,7 @@ mod hex;
 mod judge;
 mod macos;
 mod moonshine;
+mod onnx;
 mod phrases;
 mod pin;
 mod request;

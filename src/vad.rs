@@ -1,8 +1,8 @@
 //! Finds stretches of speech, so only those are ever transcribed.
 
-use crate::{audio::RATE, config::VadConfig};
+use crate::{audio::RATE, config::VadConfig, onnx};
 use anyhow::{Result, anyhow};
-use ort::{environment::Environment, session::Session, value::Tensor};
+use ort::{session::Session, value::Tensor};
 use std::collections::VecDeque;
 
 /// Silero reads 32 ms at a time, preceded by the last 4 ms of the frame before.
@@ -18,12 +18,7 @@ pub struct Silero {
 
 impl Silero {
     pub fn new() -> Result<Self> {
-        let env = ort::init().with_telemetry(false).build()?;
-        Self::with_env(&env)
-    }
-
-    fn with_env(env: &Environment) -> Result<Self> {
-        let session = Session::builder(env)?
+        let session = Session::builder(&onnx::environment()?)?
             .with_intra_threads(1)
             // This error carries the builder, which can't cross threads.
             .map_err(|e| anyhow!("{e}"))?

@@ -139,4 +139,11 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn runs_next_to_the_speech_detector() {
+        let detector = crate::vad::Silero::new();
+        let model = Model::new(Language::English);
+        assert!(detector.is_ok() && model.is_ok());
+    }
 }

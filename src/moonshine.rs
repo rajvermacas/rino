@@ -1,7 +1,7 @@
 //! Moonshine Medium, which writes down English. It takes the audio in as it comes, so
 //! showing the words while someone speaks doesn't start over each time.
 
-use crate::{audio::RATE, macos::file};
+use crate::{audio::RATE, macos::file, onnx};
 use anyhow::{Context, Result, anyhow, ensure};
 use ort::{
     environment::Environment,
@@ -139,7 +139,7 @@ fn vocabulary(file: &[u8]) -> Result<Vec<Vec<u8>>> {
 impl Moonshine {
     pub fn new() -> Result<Self> {
         let folder = folder();
-        let env = ort::init().with_telemetry(false).build()?;
+        let env = onnx::environment()?;
         let load = |name| load(&env, &folder, name);
         let mut weights = load("frontend.weights.ort")?;
         let names: Vec<String> = weights.outputs().iter().map(|o| o.name().into()).collect();
