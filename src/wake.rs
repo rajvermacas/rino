@@ -26,8 +26,6 @@ const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
 
-/// TinyASR often finds no words at all in clips shorter than this.
-const SHORT_CLIP: usize = RATE * 2;
 const MAX_DRAFT_SECONDS: usize = 30 * 60;
 
 /// What has been said since the last long silence, kept only in memory.
@@ -163,36 +161,16 @@ fn open(app: &Installed) {
     }
 }
 
-/// One model often hears nothing in a single short word that the other gets.
-fn other(language: Language) -> Language {
-    match language {
-        Language::Hindi => Language::English,
-        Language::English => Language::Hindi,
-    }
-}
-
 /// Whether a stretch of speech ends with a command. Whether the message is
 /// finished is for the model in judge.rs to say.
-fn ending(
-    text: &str,
-    audio: &[f32],
-    language: Language,
-    tiny: &Tiny,
-    config: &Config,
-) -> Result<Ending> {
+fn ending(text: &str, config: &Config) -> Ending {
     if phrases::is_abort(text, config) {
-        return Ok(Ending::Abort);
+        return Ending::Abort;
     }
     if let Some(rest) = phrases::strip_mute(text) {
-        return Ok(Ending::Mute(rest.to_owned()));
+        return Ending::Mute(rest.to_owned());
     }
-    // "Mute" alone is so short that one model often hears nothing.
-    if audio.len() < SHORT_CLIP {
-        if phrases::strip_mute(&tiny.transcribe(audio, other(language))?) == Some("") {
-            return Ok(Ending::Mute(String::new()));
-        }
-    }
-    Ok(Ending::None)
+    Ending::None
 }
 
 #[derive(Debug, PartialEq)]
@@ -306,7 +284,7 @@ impl<'a> Listener<'a> {
     /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.tiny {
-            Some(tiny) => tiny.transcribe_command(audio),
+            Some(tiny) => tiny.transcribe(audio, Language::English),
             None => self.hex.transcribe(audio).await,
         }
     }
@@ -431,10 +409,7 @@ impl<'a> Listener<'a> {
                 }
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
-                let mut answer = yes_or_no(&text);
-                if offer.is_some() && answer.is_none() && audio.len() < SHORT_CLIP {
-                    answer = yes_or_no(&tiny.transcribe(&audio, other(language))?);
-                }
+                let answer = yes_or_no(&text);
                 if text.is_empty() && (offer.is_none() || answer.is_none()) {
                     // A noise doesn't answer the question.
                     match &offer {
@@ -452,13 +427,12 @@ impl<'a> Listener<'a> {
                     show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
-                let ending = ending(&text, &audio, language, tiny, self.config)?;
                 let clip = |text| Clip {
                     samples: audio.len(),
                     language,
                     text,
                 };
-                match ending {
+                match ending(&text, self.config) {
                     Ending::Abort => return Ok(Message::Aborted),
                     Ending::Mute(rest) => {
                         draft.add(clip(rest), MAX_DRAFT_SECONDS);
@@ -495,7 +469,7 @@ impl<'a> Listener<'a> {
                 let started = Instant::now();
                 let current = self.segmenter.current().unwrap_or_default();
                 let language = tiny.language(current, draft.language());
-                let rough = tiny.transcribe(current, language)?;
+                let rough = tiny.transcribe_once(current, language)?;
                 show("Listening…".into(), true, draft.text(&rough));
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);

@@ -1,12 +1,14 @@
 //! TinyASR, small speech models inside Rino. They write down everything that is
 //! said, in English or Hindi, without Hex.
 
-use crate::{config::Config, romanize::romanize};
+use crate::{audio::RATE, config::Config, romanize::romanize};
 use anyhow::{Result, anyhow};
 use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription, lid};
 
 /// The language is hard to tell from less audio than this.
-const ENOUGH_TO_TELL: usize = crate::audio::RATE * 3 / 2;
+const ENOUGH_TO_TELL: usize = RATE * 3 / 2;
+/// Audio shorter than this may be a single word, pauses included.
+const SHORT: usize = RATE * 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -61,18 +63,29 @@ impl Tiny {
         }
     }
 
-    /// Transcribes a short English command. The English model often finds no
-    /// words in a single one like "cancel"; the Hindi model does.
-    pub fn transcribe_command(&self, samples: &[f32]) -> Result<String> {
-        let text = self.transcribe(samples, Language::English)?;
-        if text.is_empty() {
-            return self.transcribe(samples, Language::Hindi);
+    /// Transcribes 16 kHz mono audio. Hindi comes out in English letters.
+    ///
+    /// The models, above all the English one, often find nothing in a single word.
+    /// Then they get another try, with silence around it and in the other language.
+    pub fn transcribe(&self, samples: &[f32], language: Language) -> Result<String> {
+        let text = self.transcribe_once(samples, language)?;
+        if !text.is_empty() || samples.len() >= SHORT {
+            return Ok(text);
         }
-        Ok(text)
+        let silence = [0.0; RATE / 2];
+        let text = self.transcribe_once(&[&silence, samples, &silence].concat(), language)?;
+        if !text.is_empty() {
+            return Ok(text);
+        }
+        let other = match language {
+            Language::Hindi => Language::English,
+            Language::English => Language::Hindi,
+        };
+        self.transcribe_once(samples, other)
     }
 
-    /// Transcribes 16 kHz mono audio. Hindi comes out in English letters.
-    pub fn transcribe(&self, samples: &[f32], language: Language) -> Result<String> {
+    /// Like `transcribe`, but with a single try, for speech that isn't over.
+    pub fn transcribe_once(&self, samples: &[f32], language: Language) -> Result<String> {
         let (models, code) = match language {
             Language::English => (&self.english, "en"),
             Language::Hindi => (&self.hindi, "hi"),

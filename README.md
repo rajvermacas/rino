@@ -26,8 +26,9 @@ remark, Rino asks: say "yes" or "no", or keep talking to go on. The model is not
 
 Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
 the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
-the app if needed and types only the message. The model on this Mac picks out possible
-commands and Jev on OpenRouter confirms them, so this needs both.
+the app if needed and types only the message. Jev on OpenRouter decides whether the
+first thing you say is such a command. It gets everything of up to four words, and
+longer sentences only if the model on this Mac takes them for a possible command.
 
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.

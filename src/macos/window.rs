@@ -93,19 +93,22 @@ pub fn installed_apps() -> Vec<Installed> {
 
 /// Opens an app or brings it to the front, and waits until it is there.
 pub fn open(app: &Installed) -> Result<App> {
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(&app.path)
-        .status()?;
-    ensure!(status.success(), "couldn't open {}", app.name);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < deadline {
-        let running = running_apps().into_iter().find(|a| a.name == app.name);
-        if let Some(running) = running
-            && Element::app(running.pid).flag("AXFrontmost") == Some(true)
-        {
-            return Ok(running);
+    // macOS sometimes gives the front back to the previous app.
+    for patience in [2, 3] {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(&app.path)
+            .status()?;
+        ensure!(status.success(), "couldn't open {}", app.name);
+        let deadline = Instant::now() + Duration::from_secs(patience);
+        while Instant::now() < deadline {
+            let running = running_apps().into_iter().find(|a| a.name == app.name);
+            if let Some(running) = running
+                && Element::app(running.pid).flag("AXFrontmost") == Some(true)
+            {
+                return Ok(running);
+            }
+            sleep(Duration::from_millis(50));
         }
-        sleep(Duration::from_millis(50));
     }
     bail!("{} didn't come to the front", app.name)
 }

@@ -291,6 +291,7 @@ impl<'a> Jev<'a> {
 
 /// Apps are matched by name only for sentences this short.
 const MAX_COMMAND_WORDS: usize = 12;
+const SHORT_COMMAND_WORDS: usize = 4;
 
 fn which_app(apps: &[String]) -> Value {
     let mut names: Map<String, Value> = apps
@@ -317,8 +318,13 @@ fn app_index(choice: &str) -> Option<usize> {
 /// message for a command, so `Jev::app_to_open` has to confirm it. It keeps most of
 /// what is dictated from being sent for that.
 pub fn may_open_app(judge: &Judge, said: &str, apps: &[String]) -> bool {
-    if said.split_whitespace().count() > MAX_COMMAND_WORDS {
+    let words = said.split_whitespace().count();
+    if words > MAX_COMMAND_WORDS {
         return false;
+    }
+    // It doesn't recognise names in Hindi spelling, such as "opan saphari".
+    if words <= SHORT_COMMAND_WORDS {
+        return true;
     }
     let state = json!({"said": said});
     let answer = |question: Value| {
