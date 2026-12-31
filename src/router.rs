@@ -299,8 +299,11 @@ impl<'a> Jev<'a> {
                         "open": "Only to open or go to an app: 'open Safari'.",
                         "message": "Neither: it is all text to type where the speaker already \
                                     is, even if it mentions an app or a box: 'open Safari \
-                                    and check the login page', 'why is Slack slow?', 'the \
-                                    search box is too small'.",
+                                    and check the login page', 'why is Slack slow?', 'the search box is too small'. \
+                                    Also when it only talks about using an app, as an example, a \
+                                    question or a report: 'if I am in Mail and say write \
+                                    hello, what happens?', 'for example, open Maps and search \
+                                    for a cafe, that should work'.",
                     },
                 },
             },
@@ -834,6 +837,10 @@ pub async fn decide(
         };
         match answer {
             Ok(None) => {}
+            // Many messages mention an app. On a guess they stay where the speaker is.
+            Ok(Some(d)) if is_guessed_app(config, &d, candidates) => {
+                tracing::info!("not sure that another app was meant");
+            }
             Ok(Some(d)) => return Ok(Some(prefer_current(config, d, candidates))),
             Err(e) => {
                 tracing::warn!("Jev failed: {e:#}");
@@ -843,6 +850,13 @@ pub async fn decide(
     }
     let alias = spoken.or(pinned);
     Rules { config, alias }.route(transcript, candidates).await
+}
+
+fn is_guessed_app(config: &Config, decision: &Decision, candidates: &[Candidate]) -> bool {
+    decision.confidence < config.jev.min_confidence
+        && candidates
+            .iter()
+            .any(|c| c.id == decision.target_id && c.is_app())
 }
 
 /// If it is unsure which window of the app the speaker is in was meant, it is the
@@ -1077,6 +1091,26 @@ mod tests {
         let reply = answers(("slack", 0.9), ("p1", 0.9), ("w1", 0.6), "type");
         let d = parse_answers(&reply, text, &windows(), 0.55).unwrap();
         assert_eq!(d.unwrap().message.as_deref(), Some("Fix it."));
+    }
+
+    #[test]
+    fn an_app_is_only_a_guess_below_the_limit() {
+        let config = Config::parse("").unwrap();
+        let mut all = windows();
+        all.extend(app_choices(&["Safari".into()]));
+        let is_guessed = |id: &str, confidence| {
+            let decision = Decision {
+                target_id: id.into(),
+                confidence,
+                reason: String::new(),
+                message: Some("half of it".into()),
+            };
+            is_guessed_app(&config, &decision, &all)
+        };
+        let app = all.last().unwrap().id.clone();
+        assert!(is_guessed(&app, 0.49));
+        assert!(!is_guessed(&app, 0.9));
+        assert!(!is_guessed(&all[0].id, 0.49));
     }
 
     #[test]

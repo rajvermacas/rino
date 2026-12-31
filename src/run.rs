@@ -353,11 +353,7 @@ impl App {
             }
         };
         self.step(Event::TargetsReady)?;
-        // An app isn't opened on a guess. The question below then has the whole text.
-        let mut decision = decision.filter(|d| {
-            let is_app = candidates.iter().any(|c| c.id == d.target_id && c.is_app());
-            !is_app || d.confidence >= self.config.jev.min_confidence
-        });
+        let mut decision = decision;
         if let Some(d) = &decision
             && let Some(app) = candidates.iter().find(|c| c.id == d.target_id)
             && app.is_app()
