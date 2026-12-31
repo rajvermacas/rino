@@ -17,7 +17,8 @@ stays.
 
 Any other closing remark works too, such as "that's everything from my side". A small
 model on this Mac judges the last sentence. If it takes it for a closing remark, Rino
-cuts it off and sends the rest. The model is not in the package, and without it only
+cuts it off and sends the rest. If it isn't sure, or you didn't pause before the
+remark, Rino asks: say "yes" or "no", or keep talking to go on. The model is not in the package, and without it only
 **Send** ends a message. Rino looks in
 `~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
 `jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`

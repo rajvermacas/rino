@@ -93,12 +93,63 @@ fn show(status: String, is_live: bool, text: String) {
     });
 }
 
+/// Asks whether to send `text` without everything after `keep` bytes, naming those
+/// words, because they may be part of the message.
+fn ask_to_send(text: String, keep: usize) {
+    let choices = vec![
+        format!("Yes, send without “{}”", shorten(&text[keep..])),
+        "No, keep listening".into(),
+    ];
+    hud::show(View {
+        status: "Finished?".into(),
+        text,
+        choices,
+        cancel: "Clear",
+        mute: "Mute",
+        ..View::default()
+    });
+}
+
+fn shorten(remark: &str) -> String {
+    let remark = remark.trim_matches(|c: char| !c.is_alphanumeric());
+    let mut short: String = remark.chars().take(30).collect();
+    if short.len() < remark.len() {
+        short.push('…');
+    }
+    short
+}
+
+/// The answer to `ask_to_send`. `None` if the speaker goes on with the message.
+fn yes_or_no(text: &str) -> Option<bool> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    match words.join(" ").as_str() {
+        "yes" | "yeah" | "yep" | "yes please" | "yes send" | "yes send it" | "yeah send it"
+        | "send" | "send it" | "okay" | "ok" | "sure" | "haan" | "han" | "ha" | "ji haan"
+        | "haan bhej do" | "one" | "number one" | "1" => Some(true),
+        "no" | "nope" | "no no" | "not yet" | "nahi" | "nahin" | "no wait" | "wait" | "two"
+        | "number two" | "2" | "keep listening" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Ending {
     /// With the text before it.
     Mute(String),
     None,
     Abort,
+}
+
+/// One model often hears nothing in a single short word that the other gets.
+fn other(language: Language) -> Language {
+    match language {
+        Language::Hindi => Language::English,
+        Language::English => Language::Hindi,
+    }
 }
 
 /// Whether a stretch of speech ends with a command. Whether the message is
@@ -118,11 +169,7 @@ fn ending(
     }
     // "Mute" alone is so short that one model often hears nothing.
     if audio.len() < SHORT_CLIP {
-        let other = match language {
-            Language::Hindi => Language::English,
-            Language::English => Language::Hindi,
-        };
-        if phrases::strip_mute(&tiny.transcribe(audio, other)?) == Some("") {
+        if phrases::strip_mute(&tiny.transcribe(audio, other(language))?) == Some("") {
             return Ok(Ending::Mute(String::new()));
         }
     }
@@ -303,6 +350,8 @@ impl<'a> Listener<'a> {
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
+        // What to send if the speaker says yes to "Send without ...?"
+        let mut offer: Option<String> = None;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -313,10 +362,18 @@ impl<'a> Listener<'a> {
             match hud::take_click() {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
+                    offer = None;
                     self.segmenter.ignore_current();
                     hud::idle();
                     tracing::info!("cleared");
                     continue;
+                }
+                Some(Click::Choice(answer)) => {
+                    if let Some(text) = offer.take().filter(|_| answer == 0) {
+                        tracing::info!("sent by click");
+                        return Ok(self.finished(&text, draft));
+                    }
+                    show(waiting.clone(), false, draft.text(""));
                 }
                 Some(Click::Send) => {
                     // Include what is being said right now.
@@ -355,6 +412,27 @@ impl<'a> Listener<'a> {
                 }
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
+                let mut answer = yes_or_no(&text);
+                if offer.is_some() && answer.is_none() && audio.len() < SHORT_CLIP {
+                    answer = yes_or_no(&tiny.transcribe(&audio, other(language))?);
+                }
+                if text.is_empty() && (offer.is_none() || answer.is_none()) {
+                    // A noise doesn't answer the question.
+                    match &offer {
+                        Some(offer) => ask_to_send(draft.text(""), offer.len()),
+                        None => show(waiting.clone(), false, draft.text("")),
+                    }
+                    continue;
+                }
+                let answer = offer.take().zip(answer);
+                if let Some((offer, is_yes)) = answer {
+                    tracing::info!("answered {}", if is_yes { "yes" } else { "no" });
+                    if is_yes {
+                        return Ok(self.finished(&offer, draft));
+                    }
+                    show(waiting.clone(), false, draft.text(""));
+                    continue;
+                }
                 let ending = ending(&text, &audio, language, tiny, self.config)?;
                 let clip = |text| Clip {
                     samples: audio.len(),
@@ -369,20 +447,21 @@ impl<'a> Listener<'a> {
                         hud::mute();
                     }
                     Ending::None => {
-                        let has_words = !text.is_empty();
+                        let words = text.len();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
-                        if !has_words {
-                            continue;
-                        }
                         let said = draft.text("");
-                        if let Some(rest) = judge.and_then(|j| j.strip(&said)) {
-                            draft.truncate(rest.len());
-                            return Ok(Message::Finished {
-                                wake: self.finish(rest),
-                                draft: Some(std::mem::take(draft)),
-                            });
+                        let Some(remark) = judge.and_then(|j| j.strip(&said)) else {
+                            continue;
+                        };
+                        // Whoever means it pauses before it.
+                        let has_pause = remark.before.len() <= said.len() - words;
+                        if remark.is_sure && has_pause {
+                            return Ok(self.finished(remark.before, draft));
                         }
+                        tracing::info!("asking whether to send, pause before it: {has_pause}");
+                        ask_to_send(said.clone(), remark.before.len());
+                        offer = Some(remark.before.to_owned());
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
@@ -395,6 +474,15 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Sends `text`, the beginning of `draft`.
+    fn finished(&self, text: &str, draft: &mut Draft) -> Message {
+        draft.truncate(text.len());
+        Message::Finished {
+            wake: self.finish(text),
+            draft: Some(std::mem::take(draft)),
         }
     }
 
@@ -462,5 +550,27 @@ mod tests {
         assert_eq!(draft.text(""), "part 2 pa");
         draft.truncate("part 2".len());
         assert_eq!(draft.text(""), "part 2");
+    }
+
+    #[test]
+    fn only_a_plain_yes_or_no_answers_the_question() {
+        for (text, answer) in [
+            ("Yes.", Some(true)),
+            ("Yeah, send it.", Some(true)),
+            ("Not yet.", Some(false)),
+            ("Yes, and make it blue.", None),
+            ("", None),
+        ] {
+            assert_eq!(yes_or_no(text), answer, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_long_remark_is_shortened_for_the_question() {
+        assert_eq!(shorten(" Go for it."), "Go for it");
+        assert_eq!(
+            shorten(" Whenever I finish my prompt, it sends."),
+            "Whenever I finish my prompt, i…"
+        );
     }
 }
