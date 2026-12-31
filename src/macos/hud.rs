@@ -27,7 +27,7 @@ use std::{
 
 const WIDTH: f64 = 384.0;
 /// The width when there is no text to show.
-const PILL: f64 = 220.0;
+const PILL: f64 = 270.0;
 const BUTTON: f64 = 48.0;
 const GEAR: f64 = 26.0;
 const PAD: f64 = 14.0;
@@ -50,6 +50,8 @@ static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static WANTED: Mutex<Option<View>> = Mutex::new(None);
 const HELD_RETRY: Duration = Duration::from_millis(50);
+/// What the pill says before the languages.
+const READY: &str = "Ready · ";
 /// Something Rino did, and until when to say so.
 static NOTICE: Mutex<Option<(View, Instant)>> = Mutex::new(None);
 const NOTICE_TIME: Duration = Duration::from_secs(5);
@@ -199,7 +201,7 @@ pub fn notice(status: &str, text: String) {
     });
 }
 
-/// Shrinks to a small pill that says Rino is listening, once a notice was seen.
+/// Shrinks to a small pill that says Rino is listening, and for which languages, once a notice was seen.
 pub fn idle() {
     let notice = NOTICE
         .lock()
@@ -211,9 +213,26 @@ pub fn idle() {
         return show(view);
     }
     show(View {
-        status: "Ready".into(),
+        status: format!("{READY}{}", settings::languages_in_short()),
         mute: "Mute",
         ..View::default()
+    });
+}
+
+/// Shows the languages in the pill again, if it is there.
+pub fn languages_changed() {
+    DispatchQueue::main().exec_async(|| {
+        let is_ready = PANEL.with_borrow(|panel| {
+            let view = panel.as_ref().and_then(|p| p.shown.as_ref());
+            view.is_some_and(|v| v.text.is_empty() && v.status.starts_with(READY))
+        });
+        let has_next = WANTED
+            .lock()
+            .expect("no code panics with this lock")
+            .is_some();
+        if is_ready && !has_next {
+            idle();
+        }
     });
 }
 

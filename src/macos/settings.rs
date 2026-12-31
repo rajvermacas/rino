@@ -1,5 +1,6 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
+use super::hud;
 use crate::{
     setup,
     tiny::{Language, Languages},
@@ -104,6 +105,7 @@ define_class!(
         #[unsafe(method(chooseLanguage:))]
         fn choose_language_action(&self, sender: &NSPopUpButton) {
             save_choice(sender, LANGUAGE);
+            hud::languages_changed();
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -210,6 +212,15 @@ fn item(
 /// The languages to listen for, from any thread.
 pub fn languages() -> Languages {
     chosen(LANGUAGE, &LANGUAGES)
+}
+
+/// The languages, for a small space.
+pub fn languages_in_short() -> &'static str {
+    match languages() {
+        Languages::Both => "Eng + Hindi",
+        Languages::Only(Language::English) => "English",
+        Languages::Only(Language::Hindi) => "Hindi",
+    }
 }
 
 /// Listens for these languages from now on, from any thread. Returns their name.

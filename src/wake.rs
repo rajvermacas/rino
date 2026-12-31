@@ -217,8 +217,12 @@ pub enum Message {
 
 /// The LLM's view of the message at a pause.
 struct Check {
+    /// All that was said, for the LLM.
+    heard: String,
+    /// The same without a closing remark, in case the LLM fails.
     said: String,
     inputs: Vec<Option<Element>>,
+    /// Stops when this is dropped.
     /// Stops when this is dropped.
     task: JoinSet<Result<Reading>>,
     reading: Option<Reading>,
@@ -228,8 +232,11 @@ struct Check {
 }
 
 impl Check {
+    /// `heard` is `said` with any closing remark, which may name the box: "send this
+    /// to the terminal".
     fn start(
         config: &LlmConfig,
+        heard: String,
         said: String,
         window: Option<&Focus>,
         quiet_since: Instant,
@@ -238,7 +245,7 @@ impl Check {
         let targets = window.map(Focus::targets).unwrap_or_default();
         let names: Vec<String> = targets.iter().map(|t| t.info.option()).collect();
         let mut task = JoinSet::new();
-        let (config, text) = (config.clone(), said.clone());
+        let (config, text) = (config.clone(), heard.clone());
         task.spawn(async move {
             match writer::read(&config, &text, &names).await {
                 Ok(reading) => Ok(reading),
@@ -249,6 +256,7 @@ impl Check {
             }
         });
         Self {
+            heard,
             said,
             inputs: targets.into_iter().map(|t| t.input).collect(),
             task,
@@ -277,7 +285,7 @@ impl Check {
     /// Whether it won't be sent unless the speaker goes on or says so.
     fn is_waiting(&self) -> bool {
         match &self.reading {
-            Some(r) => r.state == State::Cut || r.message(&self.said).is_empty(),
+            Some(r) => r.state == State::Cut || r.message(&self.heard).is_empty(),
             None => self.task.is_empty(),
         }
     }
@@ -285,10 +293,10 @@ impl Check {
     /// Whether to send the message now.
     fn is_due(&self) -> bool {
         let Some(reading) = &self.reading else {
-            return self.is_ended && self.task.is_empty();
+            return self.is_ended && self.task.is_empty() && !self.said.is_empty();
         };
         // Only words for Rino so far, such as "send this to the terminal".
-        if reading.message(&self.said).is_empty() {
+        if reading.message(&self.heard).is_empty() {
             return false;
         }
         let silence = match reading.state {
@@ -303,12 +311,12 @@ impl Check {
     /// What to type. `None` if the LLM failed, or left nothing over.
     fn exact(&self) -> Option<Exact> {
         let reading = self.reading.as_ref()?;
-        let text = reading.message(&self.said);
+        let text = reading.message(&self.heard);
         let place = reading.place.and_then(|n| n.checked_sub(1));
         (!text.is_empty()).then(|| Exact {
             text,
             input: place.and_then(|i| self.inputs.get(i)?.clone()),
-            has_instruction: reading.has_instruction(),
+            has_instruction: reading.has_instruction(&self.said),
         })
     }
 }
@@ -520,8 +528,8 @@ impl<'a> Listener<'a> {
         } else {
             by_remark.clone()
         };
-        let start_check = |said: String, window: Option<&Focus>, since, is_ended| {
-            reads.then(|| Check::start(llm, said, window, since, is_ended))
+        let start_check = |heard: String, said: String, window: Option<&Focus>, since, is_ended| {
+            reads.then(|| Check::start(llm, heard, said, window, since, is_ended))
         };
         let mut check: Option<Check> = None;
         let mut next_refresh = Instant::now();
@@ -617,15 +625,16 @@ impl<'a> Listener<'a> {
                         hud::mute();
                     }
                     Ending::None => {
-                        let said = draft.text(&text);
+                        let heard = draft.text(&text);
                         // "Send it now" is neither part of the message nor of what to do.
-                        let message = judge.and_then(|j| j.strip(&said));
+                        let message = judge.and_then(|j| j.strip(&heard));
                         let is_ended = message.is_some();
-                        let said = message.unwrap_or(&said).to_owned();
+                        let said = message.unwrap_or(&heard).to_owned();
                         // Runs while Jev looks for a request, since most are messages.
                         // Its answer is dropped if this is a request.
                         let window = started_in.as_ref();
-                        check = start_check(said.clone(), window, quiet_since, is_ended);
+                        check =
+                            start_check(heard.clone(), said.clone(), window, quiet_since, is_ended);
                         if draft.clips.is_empty() || is_broken_off {
                             let started = Instant::now();
                             let outcome = self.carry_out(window, &said).await;
@@ -659,7 +668,13 @@ impl<'a> Listener<'a> {
                                     draft.add(clip(rest), MAX_DRAFT_SECONDS);
                                     let said = draft.text("");
                                     let window = started_in.as_ref();
-                                    check = start_check(said, window, Instant::now(), false);
+                                    check = start_check(
+                                        said.clone(),
+                                        said,
+                                        window,
+                                        Instant::now(),
+                                        false,
+                                    );
                                     show(waiting.clone(), false, draft.text(""));
                                     continue;
                                 }

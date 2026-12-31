@@ -40,7 +40,7 @@ state:
 "open" - whole sentences, but only background or remarks so far; what they want hasn't come.
 "done" - it holds a request, a question or an answer, and the last sentence is whole. More could always follow; that doesn't matter.
 
-leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, and "let me think". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
+leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, "let me think", and closing words to you such as "send it now" or "that's all". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
 
 box: the number of the box that they tell you to use, by its name, its app or what runs in it. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code. null if they don't say where, or if no box fits. Talking about an app or box is not telling you to use it.
 text: what goes into the box: what they said without leave_out, tidied up as a careful editor would. null if the state is "cut".
@@ -55,6 +55,7 @@ With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix
 "I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
 "Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
 "Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null,"text":null}
+"make the title blue send it now" -> {"state":"done","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
 "The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
 "Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
 "My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3,"text":"Why does the build fail?"}
@@ -89,9 +90,11 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// Whether some of the words were for Rino, maybe where to type.
-    pub fn has_instruction(&self) -> bool {
-        !self.leave_out.is_empty()
+    /// Whether some of the words in `said` were for Rino, maybe where to type.
+    pub fn has_instruction(&self, said: &str) -> bool {
+        let said = said.to_ascii_lowercase();
+        let mut parts = self.leave_out.iter().map(|p| p.trim().to_ascii_lowercase());
+        parts.any(|p| !p.is_empty() && said.contains(&p))
     }
 
     /// What to type for `said`: the tidied text, or the speaker's own words if there is
