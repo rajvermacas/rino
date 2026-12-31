@@ -112,6 +112,21 @@ pub fn is_abort(text: &str, config: &Config) -> bool {
             .any(|rest| is_sentence_start(text, rest.len()))
 }
 
+/// The text before "mute", if that is the last thing said, as its own sentence.
+pub fn strip_mute(text: &str) -> Option<&str> {
+    [
+        "mute",
+        "mute rino",
+        "mute yourself",
+        "mute the mic",
+        "mute it",
+    ]
+    .iter()
+    .filter_map(|phrase| sound::strip_suffix(text, phrase))
+    .map(without_lead_in)
+    .find(|rest| is_sentence_start(text, rest.len()))
+}
+
 /// Drops the "yeah" of "yeah, send it now".
 fn without_lead_in(mut text: &str) -> &str {
     while let Some(rest) = ["yeah", "yes", "okay", "ok", "please", "now", "and"]
@@ -347,6 +362,22 @@ mod tests {
         );
         assert_eq!(strip_suffix("", "ship it", 0.85), None);
         assert_eq!(strip_suffix("ship it", "ship it", 0.85), Some(""));
+    }
+
+    #[test]
+    fn mute_must_be_a_sentence_of_its_own() {
+        assert_eq!(strip_mute("Mute."), Some(""));
+        assert_eq!(strip_mute("Okay, mute."), Some(""));
+        assert_eq!(strip_mute("Fix it. Mute yourself."), Some("Fix it."));
+        for text in [
+            "Add a button for mute.",
+            "Unmute.",
+            "Mute the video.",
+            "One minute.",
+            "",
+        ] {
+            assert_eq!(strip_mute(text), None, "{text}");
+        }
     }
 
     #[test]

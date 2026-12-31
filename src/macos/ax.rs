@@ -232,6 +232,68 @@ impl Target {
     }
 }
 
+/// The input that had the keyboard at some moment, such as when the speaker began.
+pub struct Focus {
+    pid: i32,
+    bundle_id: String,
+    window: Element,
+    input: Element,
+}
+
+/// `None` if typing now would land in no input.
+pub fn focus() -> Option<Focus> {
+    let app = super::window::running_apps()
+        .into_iter()
+        .find(|a| Element::app(a.pid).flag("AXFrontmost") == Some(true))?;
+    let element = Element::app(app.pid);
+    Some(Focus {
+        pid: app.pid,
+        window: element.element("AXFocusedWindow")?,
+        input: element
+            .element("AXFocusedUIElement")
+            .filter(|e| e.is_editable(&app.bundle_id))?,
+        bundle_id: app.bundle_id,
+    })
+}
+
+impl Focus {
+    /// Makes this the focused one of `targets`, wherever the keyboard is now. If
+    /// it is gone, none of them is, so that the user gets asked.
+    pub fn mark(&self, targets: &mut Vec<Target>) {
+        let in_window: Vec<usize> = (0..targets.len())
+            .filter(|&i| targets[i].pid == self.pid && targets[i].window == self.window)
+            .collect();
+        let same = |i: &&usize| targets[**i].input.as_ref() == Some(&self.input);
+        let mut chosen = in_window.iter().find(same).copied();
+        if chosen.is_none()
+            && let Some(&i) = in_window.first()
+        {
+            if self.input.is_editable(&self.bundle_id) {
+                // Only a few inputs of each window are listed.
+                let mut target = targets[i].clone();
+                target.info.id += "-start";
+                target.info.ax_role = self.input.text("AXRole").unwrap_or_default();
+                target.info.ax_label_or_placeholder = self.input.label();
+                target.info.is_editable = true;
+                target.input = Some(self.input.clone());
+                targets.push(target);
+                chosen = Some(targets.len() - 1);
+            } else {
+                // Web pages replace their inputs now and then.
+                let mut inputs = in_window.iter().filter(|&&i| targets[i].info.is_editable);
+                let focused = in_window.iter().find(|&&i| targets[i].info.is_focused);
+                chosen = focused.copied().or(match (inputs.next(), inputs.next()) {
+                    (Some(&only), None) => Some(only),
+                    _ => None,
+                });
+            }
+        }
+        for (i, target) in targets.iter_mut().enumerate() {
+            target.info.is_focused = Some(i) == chosen;
+        }
+    }
+}
+
 /// Every window of every normal app, front to back.
 pub fn scrape() -> Vec<Target> {
     let order = super::window::front_to_back();

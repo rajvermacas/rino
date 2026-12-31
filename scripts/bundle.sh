@@ -9,6 +9,10 @@ app=dist/Rino.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/Rino.icns "$app/Contents/Resources/Rino.icns"
 cp scripts/Info.plist "$app/Contents/Info.plist"
+# Goes up with every commit, so each build that is installed has its own.
+commits=$(git rev-list --count HEAD)
+plutil -replace CFBundleShortVersionString -string "0.1.$commits" "$app/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$commits" "$app/Contents/Info.plist"
 cp target/release/rino "$app/Contents/MacOS/rino"
 identity=${RINO_SIGN_IDENTITY:-}
 if [ -z "$identity" ]; then

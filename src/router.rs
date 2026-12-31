@@ -26,6 +26,35 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// For the person who has to choose, such as "Notes: window “Shopping”" or
+    /// "Code: “Chat with Copilot” in window “Agents”".
+    pub fn describe(&self) -> String {
+        let short = |text: &str, length: usize| {
+            let mut short: String = text.chars().take(length).collect();
+            if short.len() < text.len() {
+                short = format!("{}…", short.trim_end());
+            }
+            short
+        };
+        let label = self.ax_label_or_placeholder.trim();
+        // The rest of a long label is a hint: "Chat Input (Agent), edit files".
+        let label = match label.split_once(", ") {
+            Some((first, _)) if !label.starts_with("Terminal") => first,
+            _ => label,
+        };
+        let app = &self.app_name;
+        match (self.window_title.trim(), label) {
+            ("", "") => format!("{app}: a window without a title"),
+            ("", label) => format!("{app}: “{}”", short(label, 28)),
+            (title, "") => format!("{app}: window “{}”", short(title, 36)),
+            (title, label) => format!(
+                "{app}: “{}” in window “{}”",
+                short(label, 28),
+                short(title, 20)
+            ),
+        }
+    }
+
     pub fn display(&self) -> String {
         let title: String = self.window_title.chars().take(48).collect();
         let place = match (self.app_name.as_str(), title.as_str()) {
@@ -317,6 +346,16 @@ mod tests {
         let c = all.iter().find(|c| c.id == d.target_id).unwrap();
         let sure = is_sure(&config, &d, c);
         Some((d.target_id, sure))
+    }
+
+    #[test]
+    fn choices_read_like_sentences() {
+        let mut c = candidate("a", "b", "Agents");
+        assert_eq!(c.describe(), "App: window “Agents”");
+        c.ax_label_or_placeholder = "Chat Input (Agent), edit files i".into();
+        assert_eq!(c.describe(), "App: “Chat Input (Agent)” in window “Agents”");
+        c.window_title = "Flat no 2A, a very long title".into();
+        assert!(c.describe().ends_with("in window “Flat no 2A, a very l…”"));
     }
 
     #[tokio::test]

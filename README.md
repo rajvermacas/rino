@@ -36,9 +36,10 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | Say | Effect |
 |---|---|
 | "Write it in my Claude Code session in VS Code, fix the login bug" | Jev picks the window and removes the instruction |
-| no destination | goes to the focused input |
+| no destination | goes to the input you were in when you started speaking |
 | "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias, without asking Jev |
 | "... cancel prompt, yeah done" | throws the dictation away |
+| "mute yourself" | mutes Rino and keeps the text; press Unmute to go on |
 | "pin claude" / "unpin" (then the stop phrase) | keeps sending to one alias |
 | "cancel", or a number when asked | answers the preview |
 

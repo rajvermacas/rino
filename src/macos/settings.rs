@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString};
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
@@ -177,6 +177,15 @@ fn save() {
     });
 }
 
+/// From the app's Info.plist, where `scripts/bundle.sh` puts it.
+fn version() -> String {
+    let key = NSString::from_str("CFBundleShortVersionString");
+    NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&key)
+        .and_then(|v| v.downcast::<NSString>().ok())
+        .map_or("Test build".into(), |v| format!("Version {v}"))
+}
+
 impl Settings {
     fn new(
         main: MainThreadMarker,
@@ -227,6 +236,11 @@ impl Settings {
             )
         };
         button.setKeyEquivalent(&NSString::from_str("\r"));
+        let version = NSTextField::labelWithString(&NSString::from_str(&version()), main);
+        version.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        version.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        version.setSelectable(true);
+        version.setFrame(rect(PAD, 18.0, 240.0, 16.0));
         button.setFrame(rect(WIDTH - PAD - 80.0, 12.0, 80.0, 32.0));
         if let Some(content) = window.contentView() {
             content.addSubview(&title);
@@ -234,6 +248,7 @@ impl Settings {
             content.addSubview(&key);
             content.addSubview(&status);
             content.addSubview(&button);
+            content.addSubview(&version);
         }
         Self {
             window,

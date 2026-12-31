@@ -11,8 +11,9 @@ use objc2_app_kit::{
     NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSCellImagePosition, NSColor,
     NSControlSize, NSEvent, NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSPanel,
     NSPasteboard, NSPasteboardTypeString, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
-    NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSStatusWindowLevel, NSTextAlignment, NSTextField, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
@@ -183,7 +184,12 @@ pub fn muted(text: String) {
     });
 }
 
-/// Whether the user has muted Rino with the button.
+/// Does what the Mute button does.
+pub fn mute() {
+    MUTED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the user has muted Rino.
 pub fn is_muted() -> bool {
     MUTED.load(Ordering::Relaxed)
 }
@@ -428,6 +434,7 @@ impl Panel {
         }
         for (i, choice) in view.choices.iter().enumerate() {
             let button = self.button(main, &format!("{}.  {choice}", i + 1), i as isize);
+            button.setAlignment(NSTextAlignment::Left);
             let y = PAD + choices - ROW * (i + 1) as f64;
             button.setFrame(rect(PAD, y, inner, ROW - 4.0));
             content.addSubview(&button);

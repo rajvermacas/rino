@@ -5,7 +5,10 @@ use crate::{
     config::Config,
     hex::Hex,
     judge::Judge,
-    macos::hud::{self, Click, View},
+    macos::{
+        ax::{self, Focus},
+        hud::{self, Click, View},
+    },
     phrases::{self, Wake},
     sound,
     tiny::{Language, Tiny},
@@ -100,6 +103,8 @@ fn ends_with(text: &str, phrase: &str, threshold: f64) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Ending {
+    /// With the text before it.
+    Mute(String),
     None,
     /// The text before the stop phrase.
     Stop(String),
@@ -117,6 +122,9 @@ fn ending(
     if phrases::is_abort(text, config) {
         return Ok(Ending::Abort);
     }
+    if let Some(rest) = phrases::strip_mute(text) {
+        return Ok(Ending::Mute(rest.to_owned()));
+    }
     if let Some(rest) = phrases::strip_stop(text, config) {
         return Ok(Ending::Stop(rest.to_owned()));
     }
@@ -124,6 +132,9 @@ fn ending(
         // The closing words are mostly English, which the Hindi model misspells.
         if audio.len() < SHORT_REMARK {
             let second = tiny.transcribe(audio, Language::English)?;
+            if phrases::strip_mute(&second) == Some("") {
+                return Ok(Ending::Mute(String::new()));
+            }
             if phrases::strip_stop(&second, config) == Some("") {
                 return Ok(Ending::Stop(String::new()));
             }
@@ -135,6 +146,9 @@ fn ending(
         return Ok(Ending::None);
     }
     let second = tiny.transcribe(audio, Language::Hindi)?;
+    if phrases::strip_mute(&second) == Some("") {
+        return Ok(Ending::Mute(String::new()));
+    }
     let stop = phrases::strip_stop(&second, config);
     if is_unclear && stop.is_some() {
         let rest = phrases::strip_suffix(text, &config.stop_phrase, LOOSE_MATCH);
@@ -324,12 +338,14 @@ impl<'a> Listener<'a> {
 
     /// Waits for the stop phrase and returns all that was said before it,
     /// showing it on screen meanwhile. Starts with `draft` and then `audio`. What
-    /// is said stays in `draft` until it is sent, aborted or cleared.
+    /// is said stays in `draft` until it is sent, aborted or cleared. `started_in`
+    /// becomes the input that had the keyboard when it began.
     pub async fn wait_for_message(
         &mut self,
         tiny: &Tiny,
         judge: Option<&Judge>,
         draft: &mut Draft,
+        started_in: &mut Option<Focus>,
         mut audio: Option<Vec<f32>>,
     ) -> Result<Message> {
         let waiting = format!("Say “{}” to send", self.config.stop_phrase);
@@ -375,6 +391,9 @@ impl<'a> Listener<'a> {
             }
             let is_speaking = self.is_hearing_speech();
             if is_speaking && !was_speaking {
+                if draft.clips.is_empty() {
+                    *started_in = ax::focus();
+                }
                 is_hex_dictating = self.is_hex_dictating().await;
                 next_refresh = Instant::now() + REFRESH;
             }
@@ -394,6 +413,11 @@ impl<'a> Listener<'a> {
                 };
                 match ending {
                     Ending::Abort => return Ok(Message::Aborted),
+                    Ending::Mute(rest) => {
+                        draft.add(clip(rest), MAX_DRAFT_SECONDS);
+                        // The caller sees this and drops the listener.
+                        hud::mute();
+                    }
                     Ending::Stop(rest) => {
                         draft.add(clip(rest), MAX_DRAFT_SECONDS);
                         return Ok(Message::Finished {

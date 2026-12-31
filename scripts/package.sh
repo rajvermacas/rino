@@ -10,7 +10,7 @@ ditto dist/Rino.app "$root/files/Rino.app"
 pkgbuild --analyze --root "$root/files" "$root/parts.plist" >/dev/null
 # Otherwise the installer updates any copy it finds, such as dist/Rino.app.
 plutil -replace 0.BundleIsRelocatable -bool NO "$root/parts.plist"
-version=$(plutil -extract CFBundleShortVersionString raw scripts/Info.plist)
+version=$(plutil -extract CFBundleShortVersionString raw dist/Rino.app/Contents/Info.plist)
 pkgbuild --root "$root/files" --component-plist "$root/parts.plist" \
     --install-location /Applications --identifier local.rino.pkg \
     --version "$version" "$root/app.pkg" >/dev/null

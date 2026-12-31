@@ -5,7 +5,7 @@ use crate::{
     hex::{Dictation, Hex},
     judge::Judge,
     macos::{
-        ax::{self, Target},
+        ax::{self, Focus, Target},
         hud::{self, Click, View},
         inject::{self, Outcome},
         window,
@@ -69,6 +69,8 @@ pub struct App {
     /// Absent when Hex does the listening, after a start phrase.
     tiny: Option<Tiny>,
     judge: Option<Judge>,
+    /// The window of the last message, offered first when Rino has to ask.
+    last: Option<ax::Element>,
     state: State,
 }
 
@@ -85,6 +87,7 @@ impl App {
             hex,
             tiny,
             judge,
+            last: None,
             state: State::Idle,
         })
     }
@@ -116,6 +119,7 @@ impl App {
         let mut resume: Option<Resume> = None;
         // Kept while muted, and while the microphone is gone.
         let mut unsent = Draft::default();
+        let mut started_in = None;
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
@@ -145,7 +149,13 @@ impl App {
                 };
                 Ok(
                     match listener
-                        .wait_for_message(tiny, self.judge.as_ref(), &mut unsent, audio)
+                        .wait_for_message(
+                            tiny,
+                            self.judge.as_ref(),
+                            &mut unsent,
+                            &mut started_in,
+                            audio,
+                        )
                         .await?
                     {
                         wake::Message::Finished { wake, draft } => {
@@ -188,7 +198,9 @@ impl App {
                     continue;
                 }
             };
-            let sent = self.handle(wake, draft, &mut vad).await;
+            let sent = self
+                .handle(wake, draft, started_in.as_ref(), &mut vad)
+                .await;
             if let Ok(Some(more)) = sent {
                 tracing::info!("not finished: going on with the message");
                 self.step(Event::Resumed)?;
@@ -218,6 +230,7 @@ impl App {
         &mut self,
         wake: Wake,
         draft: Option<(Draft, Input)>,
+        started_in: Option<&Focus>,
         vad: &mut Silero,
     ) -> Result<Option<Resume>> {
         let Some(message) = self.take_message(wake, vad).await? else {
@@ -234,7 +247,10 @@ impl App {
             cancel: "Cancel",
             ..View::default()
         });
-        let targets = ax::scrape();
+        let mut targets = ax::scrape();
+        if let Some(focus) = started_in {
+            focus.mark(&mut targets);
+        }
         let pinned = pin::current(&self.config)?;
         let candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
         let decision = {
@@ -323,6 +339,7 @@ impl App {
                 choices.sort_by_key(|t| {
                     (
                         chosen.is_none_or(|c| c.info.id != t.info.id),
+                        self.last.as_ref().is_none_or(|w| *w != t.window),
                         chosen.is_none_or(|c| c.pid != t.pid),
                         !t.info.is_editable,
                     )
@@ -334,12 +351,14 @@ impl App {
         self.step(Event::Approved)?;
         // No Cancel button any more: from here on it is being pasted.
         hud::show(View {
-            status: format!("Sending to {}", target.info.display()),
+            status: format!("Sending to {}", target.info.describe()),
             is_busy: true,
             text: text.clone(),
             ..View::default()
         });
+        let window = target.window.clone();
         self.inject(target, &text)?;
+        self.last = Some(window);
         Ok(None)
     }
 
@@ -463,13 +482,13 @@ impl App {
         if choices.is_empty() {
             bail!("no window to send to");
         }
-        let names: Vec<_> = choices.iter().map(|t| t.info.display()).collect();
+        let names: Vec<_> = choices.iter().map(|t| t.info.describe()).collect();
         for (i, name) in names.iter().enumerate() {
             tracing::info!("{}. {name}", i + 1);
         }
         hud::take_click();
         hud::show(View {
-            status: "Where should this go? Say a number.".into(),
+            status: "Send to which window? Say its number.".into(),
             text: text.to_owned(),
             choices: names,
             cancel: "Cancel",
