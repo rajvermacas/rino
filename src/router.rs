@@ -185,7 +185,7 @@ pub fn app_choices(apps: &[String]) -> Vec<Candidate> {
 
 impl Candidate {
     /// How Jev sees it.
-    fn option(&self) -> String {
+    pub fn option(&self) -> String {
         let label: String = self.ax_label_or_placeholder.chars().take(60).collect();
         if self.is_app() {
             format!("The app {}", self.app_name)

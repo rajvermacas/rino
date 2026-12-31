@@ -4,7 +4,7 @@
 use crate::{config::LlmConfig, macos::settings, router, setup};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -13,9 +13,9 @@ use std::{
 const PROMPT: &str = "\
 You turn a spoken request into the exact text to put into one text box. Speech recognition may \
 have misheard a word.
-Keep the speaker's own words and language, without the part that only says what to do. Reword \
-only if they ask for a style, or describe a text instead of giving it. Drop what they take back. \
-Write addresses the way they are typed. Never add facts. Answer with the text only.
+Keep the speaker's own words and language, word for word, without the part that only says what \
+to do. Reword only if they ask for a style, or describe a text instead of giving it. Drop what \
+they take back. Write addresses the way they are typed. Never add facts. Answer with the text only.
 Search box, \"look for a blue lamp\" -> blue lamp
 Reply box, \"answer that we agree with the plan\" -> We agree with the plan
 Reply box, \"thank them nicely for the flowers\" -> Thank you so much for the beautiful flowers!
@@ -32,6 +32,88 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "open Reddit and look for cat pictures" -> [{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
+const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". "..." marks a trailing voice.
+Answer only with JSON: {"state": "cut" | "open" | "done", "leave_out": [...], "box": number | null}
+
+state:
+"cut" - the last words are broken off, or they say that more is coming: "let me think", "there are two things", "and also".
+"open" - whole sentences, but only background or remarks so far; what they want hasn't come.
+"done" - it holds a request, a question or an answer, and the last sentence is whole. More could always follow; that doesn't matter.
+
+leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, and "let me think". Usually there are none: []. Everything else is typed word for word. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
+
+box: the number of the box that they tell you to use, by its name, its app or what runs in it. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code. null if they don't say where, or if no box fits. Talking about an app or box is not telling you to use it.
+
+With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix login":
+"Can you check the..." -> {"state":"cut","leave_out":[],"box":null}
+"I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null}
+"Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null}
+"Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null}
+"The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null}
+"Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1}
+"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3}
+"For Gemini, just write a good morning and nothing else." -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else."],"box":1}
+"Why did it go to Gemini and not to the terminal?" -> {"state":"done","leave_out":[],"box":null}
+"Haan, ye theek hai, aage badho." -> {"state":"done","leave_out":[],"box":null}"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// Broken off, or more was announced.
+    Cut,
+    /// Whole sentences, but maybe not what the speaker is getting at.
+    Open,
+    Done,
+}
+
+/// What a message looks like at a pause.
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct Reading {
+    pub state: State,
+    leave_out: Vec<String>,
+    /// The number of the box that the speaker named, from 1.
+    #[serde(rename = "box")]
+    pub place: Option<usize>,
+}
+
+impl Reading {
+    /// Whether some of the words were for Rino, maybe where to type.
+    pub fn has_instruction(&self) -> bool {
+        !self.leave_out.is_empty()
+    }
+
+    /// The message in `said`, word for word, without what was only for Rino. All of it
+    /// if the LLM named words that weren't said.
+    pub fn message(&self, said: &str) -> String {
+        let mut rest = said.to_owned();
+        for part in self.leave_out.iter().filter(|p| !p.trim().is_empty()) {
+            if rest.matches(part.as_str()).count() != 1 {
+                tracing::warn!("not in the message once: {part:?}");
+                return said.to_owned();
+            }
+            rest = rest.replace(part.as_str(), " ");
+        }
+        rest.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Whether the speaker is finished, which words are the message, and which of `boxes`
+/// it is for.
+pub async fn read(config: &LlmConfig, said: &str, boxes: &[String]) -> Result<Reading> {
+    let boxes: Map<String, Value> = (1..)
+        .zip(boxes)
+        .map(|(i, name)| (i.to_string(), name.as_str().into()))
+        .collect();
+    let input = json!({"said": said, "boxes": boxes});
+    reading_of(&ask(config, READ, &input.to_string()).await?)
+}
+
+fn reading_of(text: &str) -> Result<Reading> {
+    let object = text.find('{').zip(text.rfind('}'));
+    let object = object.and_then(|(from, to)| text.get(from..=to));
+    Ok(serde_json::from_str(object.context("no reading")?)?)
+}
+
 /// More is a misunderstanding.
 const MAX_STEPS: usize = 8;
 
@@ -45,7 +127,7 @@ pub enum Step {
 /// The steps that `request` asks for, in order.
 pub async fn plan(config: &LlmConfig, app: &str, window: &str, request: &str) -> Result<Vec<Step>> {
     let input = json!({"app": app, "window": window, "request": request});
-    steps_of(&ask(config, PLAN, &input).await?)
+    steps_of(&ask(config, PLAN, &input.to_string()).await?)
 }
 
 fn steps_of(text: &str) -> Result<Vec<Step>> {
@@ -69,11 +151,11 @@ pub async fn write(
     request: &str,
 ) -> Result<String> {
     let input = json!({"app": app, "window": window, "text_box": text_box, "request": request});
-    ask(config, PROMPT, &input).await
+    ask(config, PROMPT, &input.to_string()).await
 }
 
 /// Every request stands alone: no earlier ones go along.
-async fn ask(config: &LlmConfig, prompt: &str, input: &Value) -> Result<String> {
+async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
     let model = settings::model();
     // Reasoning only makes DeepSeek slower here. Not every model can do without.
     let effort = if model.starts_with("deepseek") {
@@ -87,7 +169,7 @@ async fn ask(config: &LlmConfig, prompt: &str, input: &Value) -> Result<String> 
         "max_tokens": 1500,
         "messages": [
             {"role": "system", "content": prompt},
-            {"role": "user", "content": input.to_string()},
+            {"role": "user", "content": input},
         ],
     });
     let mut post = router::private_client(&config.url, config.timeout_ms)
@@ -141,6 +223,28 @@ mod tests {
         assert!(steps_of("[]").is_err());
         assert!(steps_of("I can't").is_err());
         assert!(steps_of("[{\"run\":\"rm\"}]").is_err());
+    }
+
+    #[test]
+    fn a_message_keeps_the_speakers_words() {
+        let read = |s: &str| reading_of(s).unwrap();
+        let said = "In the chat, fix, fix the bug.  Send this to the chat.";
+        let reading = read(
+            r#"```{"state":"done","leave_out":["In the chat,","Send this to the chat."],"box":2}```"#,
+        );
+        assert_eq!((reading.state, reading.place), (State::Done, Some(2)));
+        assert_eq!(reading.message(said), "fix, fix the bug.");
+        // Not said, or not clear which one: nothing is left out.
+        for part in ["Repair it.", "fix"] {
+            let reading = Reading {
+                state: State::Done,
+                leave_out: vec![part.into()],
+                place: None,
+            };
+            assert_eq!(reading.message(said), said);
+        }
+        assert!(reading_of("done").is_err());
+        assert!(reading_of(r#"{"state":"maybe","leave_out":[]}"#).is_err());
     }
 
     #[test]

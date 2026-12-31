@@ -88,7 +88,7 @@ pub fn ask_for_trust() {
 }
 
 /// An `AXUIElement`. Equality asks macOS whether both name the same element.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Element(CFType);
 
 // SAFETY: an AXUIElement is an immutable reference to something in another

@@ -59,6 +59,7 @@ async fn until_muted(muted: bool) {
 /// What to paste, and where the user said it should go.
 struct Message {
     text: String,
+    exact: Option<phrases::Exact>,
     alias: Option<String>,
     /// Always ask before sending, e.g. when the recording hit its time limit.
     ask: bool,
@@ -324,7 +325,25 @@ impl App {
             let names: Vec<_> = apps.iter().map(|a| a.name.clone()).collect();
             candidates.extend(router::app_choices(&names));
         }
-        let mut decision = {
+        // The LLM may know the place already. Without a word about it, it is the cursor's.
+        let is_free = alias.is_none() && !message.ask;
+        let known = message.exact.as_ref().filter(|_| is_free).and_then(|e| {
+            let named = |t: &&Target| t.input.is_some() && t.input == e.input;
+            let (target, reason) = match targets.iter().find(named) {
+                Some(target) => (Some(target), "named by the speaker"),
+                None if e.has_instruction => return None,
+                None => (targets.iter().find(|t| t.info.is_focused), "focused input"),
+            };
+            Some(target.map(|t| router::Decision {
+                target_id: t.info.id.clone(),
+                confidence: 1.0,
+                reason: reason.into(),
+                message: None,
+            }))
+        });
+        let mut decision = if let Some(known) = known {
+            known
+        } else {
             let deciding = router::decide(
                 &self.config,
                 self.judge.as_ref(),
@@ -434,9 +453,11 @@ impl App {
         if let (Some(d), Some(t)) = (&decision, chosen) {
             tracing::info!("{} ({:.2}, {})", t.info.display(), d.confidence, d.reason);
         }
-        let text = decision
-            .as_ref()
-            .and_then(|d| d.message.clone())
+        let by_jev = decision.as_ref().and_then(|d| d.message.clone());
+        let text = message
+            .exact
+            .map(|e| e.text)
+            .or(by_jev)
             .unwrap_or(message.text);
         tracing::info!("to type {text:?}");
         let target = match (&decision, chosen) {
@@ -520,7 +541,12 @@ impl App {
         if text.is_empty() {
             bail!("nothing was dictated");
         }
-        Ok(Some(Message { text, alias, ask }))
+        Ok(Some(Message {
+            text,
+            exact: wake.exact,
+            alias,
+            ask,
+        }))
     }
 
     /// Lets Hex record. Returns the text and whether the time limit ended it.

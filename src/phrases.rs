@@ -1,6 +1,6 @@
 //! Fuzzy phrase matching that leaves the surrounding text untouched.
 
-use crate::{config::Config, request, sound};
+use crate::{config::Config, macos::ax::Element, request, sound};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -152,8 +152,20 @@ fn after(text: &str, heard: &[Word], k: usize) -> String {
         .to_owned()
 }
 
+/// A message that the LLM has told from the words that were only for Rino.
+#[derive(Debug, PartialEq)]
+pub struct Exact {
+    pub text: String,
+    /// The box that the speaker named.
+    pub input: Option<Element>,
+    /// Whether some words were for Rino. They may name an app, which the LLM doesn't know.
+    pub has_instruction: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Wake {
+    /// What to type, if it is known already.
+    pub exact: Option<Exact>,
     pub alias: Option<String>,
     /// What was said after the start phrase in the same breath.
     pub rest: String,
@@ -168,6 +180,7 @@ pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
     let mut alone = config.start_phrase_alone.iter().chain(&config.learned);
     if !whole.is_empty() && alone.any(|p| join(&words(p)) == whole) {
         return Some(Wake {
+            exact: None,
             alias: None,
             rest: String::new(),
         });
@@ -187,6 +200,7 @@ pub fn match_start(text: &str, config: &Config) -> Option<Wake> {
         .filter_map(|(phrase, alias)| best(&heard, &phrase, false).map(|(k, s)| (k, s, alias)))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     (score >= config.match_threshold).then(|| Wake {
+        exact: None,
         alias,
         rest: after(text, &heard, k),
     })

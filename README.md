@@ -6,7 +6,7 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Just talk, then say **"send it now"** or "yeah done". A panel shows all you have said so far, with
+Just talk. When you have finished and stay silent for a moment, Rino sends it. You can also say **"send it now"** or "yeah done". A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
 chooses the window, pastes the text and presses Return, without waiting. Until it
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
@@ -109,7 +109,7 @@ Rino also does things in the current window, without asking first:
   box, then presses Return or clicks the button that posts it.
 - "Open YouTube, search for jazz and play one of them" does one step after the other.
   The LLM splits the request, and Rino stops at the first step that fails.
-- "Fix the login bug" is a message. It waits for "send it now".
+- "Fix the login bug" is a message. It is sent when you have finished.
 
 This can delete, buy or post something if you say so, or if Rino misunderstands you.
 
@@ -117,7 +117,12 @@ To tell these apart, Rino sends the first words of each message, up to the first
 OpenRouter as soon as they are spoken, with the names of the boxes in that window. For a
 click it also sends the names of the buttons. It never takes or sends a picture.
 
-An LLM on OpenCode writes the text for a box. It gets that one request, the app, the
+At each pause, an LLM on OpenCode gets all you have said for this message. It tells
+whether you broke off, may go on, or are done, and which words were only for Rino, such as
+"send this to the terminal". The others are typed word for word. A message that breaks off
+waits for more, or for "send it now". Without a key for the LLM, only that sends a message.
+
+An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key and model are in the settings.
 
 Each finished dictation is sent to OpenRouter with the names of your apps and of the
