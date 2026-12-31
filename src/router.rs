@@ -228,7 +228,12 @@ impl<'a> Jev<'a> {
     }
 
     async fn ask(&self, body: &Value) -> Result<Value> {
-        let mut request = self.http.post(&self.config.url).json(body);
+        let mut body = body.clone();
+        if self.config.url.starts_with("https://openrouter.ai/") {
+            // Only providers that keep neither the question nor the answer.
+            body["provider"] = json!({"zdr": true});
+        }
+        let mut request = self.http.post(&self.config.url).json(&body);
         if !self.config.api_key_env.is_empty() {
             let key = setup::api_key(&self.config.api_key_env)
                 .with_context(|| format!("no {}", self.config.api_key_env))?;

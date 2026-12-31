@@ -74,6 +74,8 @@ on this Mac instead: private and about 0.5 s faster, but less accurate.
 ## Permissions
 
 `scripts/package.sh` builds `dist/Rino.pkg`, which installs Rino into Applications.
+`scripts/update.sh` builds Rino and replaces the installed one without a password, if
+you own it (`sudo chown -R "$USER" /Applications/Rino.app` once after the package).
 On first launch, Rino asks for Accessibility and Microphone and opens its settings,
 where the OpenRouter key goes; it is kept in the login keychain. Settings (⚙) and Quit
 (✕) are on the pill and in the menu bar. The log of the latest launch is `~/Library/Logs/Rino.log`.
@@ -98,7 +100,8 @@ window or another app, name it ("In the search box, ..."), or open the app first
 
 Each finished dictation is sent to OpenRouter with the names of your apps and of the
 text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set
-`on_this_mac = true` under `[jev]`, or turn Jev off.
+`on_this_mac = true` under `[jev]`, or turn Jev off. Rino only lets OpenRouter use
+providers with zero data retention, which delete the text once they have answered.
 
 ## Third-party code
 
