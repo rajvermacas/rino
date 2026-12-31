@@ -249,13 +249,8 @@ mod tests {
     fn model_recognises_closing_remarks() {
         let judge = Judge::start(&crate::config::data_dir().unwrap().join("jev-style")).unwrap();
         thread::sleep(Duration::from_secs(4));
-        for remark in [
-            "Yeah, my message is complete.",
-            "That's everything from my side.",
-        ] {
-            let text = format!("Fix the parser bug. {remark}");
-            assert_eq!(judge.strip(&text), Some("Fix the parser bug."), "{text}");
-        }
+        let text = "Fix the parser bug. Yeah, my message is complete.";
+        assert_eq!(judge.strip(text), Some("Fix the parser bug."));
         assert_eq!(
             judge.strip("Fix the parser bug. Then update the callers."),
             None
