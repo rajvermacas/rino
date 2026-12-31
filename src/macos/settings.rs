@@ -228,18 +228,7 @@ impl Settings {
         };
         button.setKeyEquivalent(&NSString::from_str("\r"));
         button.setFrame(rect(WIDTH - PAD - 80.0, 12.0, 80.0, 32.0));
-        // SAFETY: with no target, the action goes to the application, which has it.
-        let quit = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Quit Rino"),
-                None,
-                Some(sel!(terminate:)),
-                main,
-            )
-        };
-        quit.setFrame(rect(PAD, 12.0, 100.0, 32.0));
         if let Some(content) = window.contentView() {
-            content.addSubview(&quit);
             content.addSubview(&title);
             content.addSubview(&note);
             content.addSubview(&key);
