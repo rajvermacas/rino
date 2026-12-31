@@ -24,12 +24,8 @@ const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
 
-/// How much an unclear ending must look like the stop phrase.
-const LOOSE_MATCH: f64 = 0.5;
 /// TinyASR often finds no words at all in clips shorter than this.
 const SHORT_CLIP: usize = RATE * 2;
-/// A closing remark by itself takes less than this, with the silence around it.
-const SHORT_REMARK: usize = RATE * 4;
 const MAX_DRAFT_SECONDS: usize = 30 * 60;
 
 /// What has been said since the last long silence, kept only in memory.
@@ -97,21 +93,16 @@ fn show(status: String, is_live: bool, text: String) {
     });
 }
 
-fn ends_with(text: &str, phrase: &str, threshold: f64) -> bool {
-    phrases::strip_suffix(text, phrase, threshold).is_some()
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum Ending {
     /// With the text before it.
     Mute(String),
     None,
-    /// The text before the stop phrase.
-    Stop(String),
     Abort,
 }
 
-/// How a stretch of speech ends.
+/// Whether a stretch of speech ends with a command. Whether the message is
+/// finished is for the model in judge.rs to say.
 fn ending(
     text: &str,
     audio: &[f32],
@@ -125,58 +116,17 @@ fn ending(
     if let Some(rest) = phrases::strip_mute(text) {
         return Ok(Ending::Mute(rest.to_owned()));
     }
-    if let Some(rest) = phrases::strip_stop(text, config) {
-        return Ok(Ending::Stop(rest.to_owned()));
-    }
-    if language == Language::Hindi {
-        // The closing words are mostly English, which the Hindi model misspells.
-        if audio.len() < SHORT_REMARK {
-            let second = tiny.transcribe(audio, Language::English)?;
-            if phrases::strip_mute(&second) == Some("") {
-                return Ok(Ending::Mute(String::new()));
-            }
-            if phrases::strip_stop(&second, config) == Some("") {
-                return Ok(Ending::Stop(String::new()));
-            }
+    // "Mute" alone is so short that one model often hears nothing.
+    if audio.len() < SHORT_CLIP {
+        let other = match language {
+            Language::Hindi => Language::English,
+            Language::English => Language::Hindi,
+        };
+        if phrases::strip_mute(&tiny.transcribe(audio, other)?) == Some("") {
+            return Ok(Ending::Mute(String::new()));
         }
-        return Ok(Ending::None);
-    }
-    let is_unclear = is_unclear(text, audio.len(), config);
-    if !is_unclear && audio.len() >= SHORT_REMARK {
-        return Ok(Ending::None);
-    }
-    let second = tiny.transcribe(audio, Language::Hindi)?;
-    if phrases::strip_mute(&second) == Some("") {
-        return Ok(Ending::Mute(String::new()));
-    }
-    let stop = phrases::strip_stop(&second, config);
-    if is_unclear && stop.is_some() {
-        let rest = phrases::strip_suffix(text, &config.stop_phrase, LOOSE_MATCH);
-        return Ok(Ending::Stop(rest.unwrap_or_default().to_owned()));
-    }
-    // "Sell it now" was "send it now" if the other model says so. That model is
-    // no judge of "done", which it also hears in "gone".
-    if stop == Some("") && second.to_lowercase().contains("send") {
-        return Ok(Ending::Stop(String::new()));
     }
     Ok(Ending::None)
-}
-
-/// Whether the English model may have missed the stop phrase. It often writes
-/// "you're done" for "yeah done", or nothing for a short clip. The Hindi model
-/// hears the phrase better, but takes "yeah, gone" for it too, so it is asked
-/// only when the last word is right.
-fn is_unclear(text: &str, samples: usize, config: &Config) -> bool {
-    let last_word = |t: &str| {
-        let word = t.split_whitespace().next_back().unwrap_or_default();
-        word.trim_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase()
-    };
-    if text.is_empty() {
-        return samples < SHORT_CLIP;
-    }
-    last_word(text) == last_word(&config.stop_phrase)
-        && ends_with(text, &config.stop_phrase, LOOSE_MATCH)
 }
 
 #[derive(Debug, PartialEq)]
@@ -418,13 +368,6 @@ impl<'a> Listener<'a> {
                         // The caller sees this and drops the listener.
                         hud::mute();
                     }
-                    Ending::Stop(rest) => {
-                        draft.add(clip(rest), MAX_DRAFT_SECONDS);
-                        return Ok(Message::Finished {
-                            wake: self.finish(&draft.text("")),
-                            draft: Some(std::mem::take(draft)),
-                        });
-                    }
                     Ending::None => {
                         let has_words = !text.is_empty();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
@@ -519,17 +462,5 @@ mod tests {
         assert_eq!(draft.text(""), "part 2 pa");
         draft.truncate("part 2".len());
         assert_eq!(draft.text(""), "part 2");
-    }
-
-    #[test]
-    fn only_unclear_endings_get_a_second_opinion() {
-        let config = Config::parse("").unwrap();
-        for text in ["Fix the login bug, you're done.", "Here done.", ""] {
-            assert!(is_unclear(text, RATE, &config), "{text}");
-        }
-        for text in ["Yeah, gone.", "Yeah, one.", "Please check the parser."] {
-            assert!(!is_unclear(text, RATE, &config), "{text}");
-        }
-        assert!(!is_unclear("", 5 * RATE, &config));
     }
 }

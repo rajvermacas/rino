@@ -1,5 +1,5 @@
-//! Asks a small model on this Mac whether the speaker's last words mean "that
-//! was all, send it", for wordings that the rules don't know.
+//! A small model on this Mac. It says whether the speaker's last words mean "that
+//! was all, send it", and answers the router's questions.
 
 use crate::request;
 use anyhow::{Context, Result};
@@ -18,14 +18,7 @@ const SCRIPT: &str = include_str!("judge.py");
 /// A check takes about 40 ms. After this long, Rino goes on listening.
 const PATIENCE: Duration = Duration::from_millis(400);
 /// Sending too early is worse than having to press Send, so be quite sure.
-const MIN_PROBABILITY: f64 = 0.7;
-const MAX_WORDS: usize = 8;
-/// With one of these, words like "done" and "send" are part of the message:
-/// "once you are done, commit", "don't send it".
-const PART_OF_MESSAGE: &[&str] = &[
-    "when", "once", "after", "before", "until", "if", "not", "don't", "dont", "never", "mat",
-    "nahi", "jab", "agar",
-];
+const MIN_PROBABILITY: f64 = 0.6;
 
 pub struct Judge {
     requests: Sender<String>,
@@ -72,33 +65,46 @@ impl Judge {
     }
 
     fn is_finished(&self, text: &str) -> bool {
-        let Some(tail) = worth_asking(text) else {
+        let Some((before, last)) = last_two(text) else {
             return false;
         };
+        let started = Instant::now();
+        // The first knows better what is part of the message, the second which
+        // wordings and mishearings are remarks.
+        let whole = json!({"dictation": format!("{before} {last}")});
+        let whole = self.probability(&whole, &ending_in_context(), "send");
+        let alone = self.probability(&json!({"last_words": last}), &ending_alone(), "send");
+        let (Some(whole), Some(alone)) = (whole, alone) else {
+            return false;
+        };
+        let elapsed = started.elapsed().as_millis();
+        tracing::info!("finished? {whole:.2} and {alone:.2} in {elapsed} ms");
+        (whole + alone) / 2.0 >= MIN_PROBABILITY
+    }
+
+    /// How likely `option` is the answer to `question`. `None` if the model is
+    /// starting, busy or gone.
+    fn probability(&self, state: &Value, question: &Value, option: &str) -> Option<f64> {
+        let answers = self.ask(state, &json!({"q": question}), PATIENCE)?;
+        answers["q"]["probabilities"][option].as_f64()
+    }
+
+    /// The model's answers to `questions` about `state`.
+    pub fn ask(&self, state: &Value, questions: &Value, patience: Duration) -> Option<Value> {
         while let Ok(reply) = self.replies.try_recv() {
             self.note(&reply);
         }
         // Still busy with an earlier one, so it would only add delay.
         if self.answered.get() < self.asked.get() {
-            return false;
+            return None;
         }
         let id = self.asked.get() + 1;
-        if self.requests.send(request(id, &tail)).is_err() {
-            return false;
-        }
+        let request = json!({"id": id, "body": {"state": state, "questions": questions}});
+        self.requests.send(request.to_string()).ok()?;
         self.asked.set(id);
-        let started = Instant::now();
-        let Ok(reply) = self.replies.recv_timeout(PATIENCE) else {
-            return false;
-        };
+        let mut reply = self.replies.recv_timeout(patience).ok()?;
         self.note(&reply);
-        let probability = reply["answers"]["ending"]["probabilities"]["send"].as_f64();
-        tracing::info!(
-            "finished? {:.2} in {} ms",
-            probability.unwrap_or(0.0),
-            started.elapsed().as_millis()
-        );
-        probability.is_some_and(|p| p >= MIN_PROBABILITY)
+        Some(reply["answers"].take()).filter(|a| !a.is_null())
     }
 
     fn note(&self, reply: &Value) {
@@ -142,24 +148,37 @@ fn serve(
     result
 }
 
-fn request(id: u64, tail: &str) -> String {
-    json!({"id": id, "body": {
-        "state": {"dictation": tail},
-        "questions": {"ending": {
-            "type": "choice",
-            "instructions": "Someone dictates a message to an assistant by voice. Words may be \
-                             misheard. Do the last words tell the dictation app that the message \
-                             is finished and should be sent now, or are they part of the message \
-                             itself?",
-            "criteria": {
-                "send": "The last words are a closing remark: the speaker says they are done, or \
-                         asks to send the message now, possibly misheard, such as 'yeh dan' for \
-                         'yeah done'.",
-                "keep": "The last words belong to the message, or the speaker has not finished.",
-            },
-        }},
-    }})
-    .to_string()
+fn ending_in_context() -> Value {
+    json!({
+        "type": "choice",
+        "instructions": "Someone dictates a message to an assistant by voice. Words may be \
+                         misheard. Do the last words tell the dictation app that the message is \
+                         finished and should be sent now, or are they part of the message itself?",
+        "criteria": {
+            "send": "The last words are a closing remark: the speaker says they are done, or \
+                     asks to send the message now, possibly misheard, such as 'yeh dan' for \
+                     'yeah done'.",
+            "keep": "The last words belong to the message, or the speaker has not finished.",
+        },
+    })
+}
+
+fn ending_alone() -> Value {
+    json!({
+        "type": "choice",
+        "instructions": "Someone dictates a message to an assistant by voice. Are the last words \
+                         a closing remark to the dictation app, or part of the message?",
+        "criteria": {
+            "send": "A closing remark, in English or Hindi: 'yeah done', 'yes, it's done', 'send \
+                     it now', 'the prompt is completed', 'end of prompt', 'I have completed the \
+                     prompt', 'that's all', 'go ahead and submit', 'ab bhej do', 'ho gaya'. It \
+                     may be misheard: 'yeh dan', 'yes, one', 'sell it now', 'send the pront'.",
+            "keep": "Part of the message: a request, question or fact, even if it mentions \
+                     sending or being done, such as 'don't send it', 'is it done?', 'once you are \
+                     done, commit it', 'send it to Dana', or thinking aloud, such as 'let me \
+                     think'.",
+        },
+    })
 }
 
 /// `text` without its last sentence. If that opens with more than an "okay,", as
@@ -182,13 +201,8 @@ fn is_end(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '…' | '।')
 }
 
-/// The last two sentences, if the last one could be a closing remark. It must
-/// be short and follow something to send.
-fn worth_asking(text: &str) -> Option<String> {
-    let text = text.trim();
-    if text.ends_with(['?', ',']) {
-        return None;
-    }
+/// The last two sentences. Without an earlier one there is nothing to send.
+fn last_two(text: &str) -> Option<(&str, &str)> {
     let sentences: Vec<&str> = text
         .split_inclusive(is_end)
         .map(str::trim)
@@ -197,12 +211,7 @@ fn worth_asking(text: &str) -> Option<String> {
     let [.., before, last] = sentences.as_slice() else {
         return None;
     };
-    let is_part = |word: &str| {
-        let word = word.replace('’', "'").to_lowercase();
-        PART_OF_MESSAGE.contains(&word.trim_matches(|c: char| !c.is_alphanumeric()))
-    };
-    let mut words = last.split_whitespace();
-    (words.clone().count() <= MAX_WORDS && !words.any(is_part)).then(|| format!("{before} {last}"))
+    Some((before, last))
 }
 
 #[cfg(test)]
@@ -210,21 +219,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_short_last_sentence_after_another_is_worth_asking_about() {
+    fn a_remark_must_follow_something_to_send() {
         assert_eq!(
-            worth_asking("Hi. Fix the bug. Okay, that should do it.").as_deref(),
-            Some("Fix the bug. Okay, that should do it.")
+            last_two("Hi. Fix the bug. Is it done?"),
+            Some(("Fix the bug.", "Is it done?"))
         );
-        for text in [
-            "",
-            "Okay, that should do it.",
-            "Fix the bug. Is it done?",
-            "Fix the bug. Once you are done, commit and push.",
-            "Fix the bug. Don’t send it.",
-            "Fix the bug. Abhi mat bhejo.",
-            "Fix the bug. Then tell me what you changed and why you did it that way.",
-        ] {
-            assert_eq!(worth_asking(text), None, "{text}");
+        for text in ["", "Okay, that should do it."] {
+            assert_eq!(last_two(text), None, "{text}");
         }
     }
 

@@ -228,6 +228,15 @@ pub fn split_alias(text: &str, config: &Config) -> (Option<String>, String) {
     }
 }
 
+/// The first sentence, and the last if there are several.
+pub fn outer_sentences(text: &str) -> (&str, Option<&str>) {
+    let mut sentences = text
+        .split_inclusive(['.', '!', '?', '…', '।'])
+        .map(str::trim)
+        .filter(|s| s.contains(char::is_alphanumeric));
+    (sentences.next().unwrap_or(text), sentences.next_back())
+}
+
 /// Ways to cut `text` into words about where to type it and the message itself:
 /// at each punctuation mark, or after each early word if there is none.
 pub fn instruction_splits(text: &str) -> Vec<(&str, &str)> {
@@ -362,6 +371,13 @@ mod tests {
         );
         assert_eq!(strip_suffix("", "ship it", 0.85), None);
         assert_eq!(strip_suffix("ship it", "ship it", 0.85), Some(""));
+    }
+
+    #[test]
+    fn outer_sentences_leave_out_the_middle() {
+        assert_eq!(outer_sentences("A b. C? D."), ("A b.", Some("D.")));
+        assert_eq!(outer_sentences("A b"), ("A b", None));
+        assert_eq!(outer_sentences(""), ("", None));
     }
 
     #[test]

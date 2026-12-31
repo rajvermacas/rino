@@ -23,9 +23,9 @@ start_phrase_alone = [
     "here i know", "here we know", "hey you know", "hey we know", "hey i know",
     "here you know", "pay rhino", "we know", "why no",
 ]
-# Ends a message when its last words sound like this, however they are spelled:
-# "yeh dan" counts too. With require_start_phrase it must also be Hex's own stop
-# phrase (`hex settings get labs.stop_phrase_text`).
+# The phrase that the panel suggests. Without require_start_phrase, only the model on
+# this Mac decides whether you have finished, so the phrases below do nothing. With
+# require_start_phrase it must also be Hex's own stop phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
 # Other phrases that do the same.
 stop_phrase_variants = ["yeah it's done", "yads done", "yes done", "yes it's done"]
@@ -123,6 +123,9 @@ submit_delay_ms = 250
 # the jev-style model on this Mac instead of the url, model and api_key_env here.
 [jev]
 enabled = true
+# With true, the small Jev-style model on this Mac picks the window, and nothing you
+# dictate is sent away. It is faster, but sometimes picks a window you only mentioned.
+on_this_mac = false
 # Any server with Jev's format. Must be https, or http on this Mac.
 url = "https://openrouter.ai/api/v1/decisions"
 model = "~typesafe/jev-latest"

@@ -3,6 +3,7 @@
 
 use crate::{
     config::{Alias, Config, JevConfig},
+    judge::Judge,
     phrases, setup,
 };
 use anyhow::{Context, Result, ensure};
@@ -281,18 +282,167 @@ fn parse_answers(
     }))
 }
 
+/// The same with the model on this Mac. It is good at naming the window, but takes
+/// the message for the instruction, so `is_address` finds that.
+struct Local<'a>(&'a Judge);
+
+/// Loading the model and reading many windows take longer than a usual check.
+const LOCAL_PATIENCE: Duration = Duration::from_secs(4);
+
+impl Router for Local<'_> {
+    async fn route(&self, transcript: &str, candidates: &[Candidate]) -> Result<Option<Decision>> {
+        // "In Slack, ..." leaves only the question which of Slack's windows.
+        let named: Vec<&Candidate> = phrases::instruction_splits(transcript)
+            .iter()
+            .map(|(address, _)| {
+                let names_app = |c: &&Candidate| is_address(address, &c.app_name);
+                candidates.iter().filter(names_app).collect::<Vec<_>>()
+            })
+            .find(|named| !named.is_empty())
+            .unwrap_or_default();
+        let best = match named[..] {
+            [only] => Some((only, 1.0)),
+            [] => {
+                // In a long text the model overlooks the few words that say where.
+                let all: Vec<&Candidate> = candidates.iter().collect();
+                let (first, last) = phrases::outer_sentences(transcript);
+                let first = self.ask(first, &all, true)?;
+                let last = last.map(|l| self.ask(l, &all, true)).transpose()?.flatten();
+                [first, last]
+                    .into_iter()
+                    .flatten()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+            }
+            _ => self
+                .ask(transcript, &named, false)?
+                .or(Some((named[0], 0.0))),
+        };
+        Ok(best.map(|(chosen, confidence)| Decision {
+            target_id: chosen.id.clone(),
+            confidence,
+            reason: "chosen on this Mac".into(),
+            message: phrases::instruction_splits(transcript)
+                .into_iter()
+                .find(|(address, _)| is_address(address, &chosen.display()))
+                .map(|(_, message)| message.to_owned()),
+        }))
+    }
+}
+
+impl Local<'_> {
+    /// Which window `text` asks for and how sure that is. `may_be_none` allows for
+    /// a text that doesn't say.
+    fn ask<'c>(
+        &self,
+        text: &str,
+        candidates: &[&'c Candidate],
+        may_be_none: bool,
+    ) -> Result<Option<(&'c Candidate, f64)>> {
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let mut windows: Map<String, Value> = candidates
+            .iter()
+            .take(MAX_OPTIONS)
+            .map(|c| (c.id.clone(), c.display().into()))
+            .collect();
+        if may_be_none {
+            windows.insert(
+                NONE.into(),
+                "The dictation does not say which app or window it should be typed into".into(),
+            );
+        }
+        let questions = json!({
+            "names_one": {
+                "type": "choice",
+                "instructions": "Does this dictated text say which app or window to write it in, \
+                                 or whom to send it to?",
+                "criteria": {
+                    "yes": "It addresses a place or person: 'in Slack, tell the team...', 'write \
+                            this in WhatsApp', 'ask ChatGPT...', 'Claude Code ko bolo...'.",
+                    "no": "It is only the message. An app may be its topic: 'add a Slack \
+                           integration', 'why is WhatsApp slow?', 'fix the bug'.",
+                },
+            },
+            "target": {
+                "type": "choice",
+                "instructions": "The user dictated this text to be typed into one of their open \
+                                 windows. Which window did they ask for?",
+                "criteria": windows,
+            },
+        });
+        let answers = self
+            .0
+            .ask(&json!({"dictation": text}), &questions, LOCAL_PATIENCE)
+            .context("the model on this Mac didn't answer")?;
+        let names_one = answers["names_one"]["probabilities"]["yes"].as_f64();
+        let target = Choice::deserialize(&answers["target"])?;
+        tracing::info!(
+            "names a window? {:.2}, sure of which: {:.2}",
+            names_one.unwrap_or(0.0),
+            target.confidence
+        );
+        if may_be_none && (target.choice == NONE || names_one.is_none_or(|p| p < 0.5)) {
+            return Ok(None);
+        }
+        let chosen = candidates
+            .iter()
+            .find(|c| c.id == target.choice)
+            .context("the model chose a window that doesn't exist")?;
+        Ok(Some((chosen, target.confidence)))
+    }
+}
+
+/// Whether `words` only say where to type, such as "In Slack," or "Write this in
+/// Slack." for a Slack window. "Close Slack," is part of the message.
+fn is_address(words: &str, window: &str) -> bool {
+    let words_of = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let heard = words_of(words);
+    let mut rest: Vec<&str> = heard.iter().map(String::as_str).collect();
+    if let [
+        "write" | "type" | "send" | "put" | "paste",
+        "this" | "it",
+        ..,
+    ] = rest[..]
+    {
+        rest.drain(..2);
+    }
+    let ["in" | "on" | "to" | "hey", name @ ..] = &rest[..] else {
+        return false;
+    };
+    // Without spaces, because "Open Code" is "OpenCode".
+    let name: String = name
+        .iter()
+        .filter(|w| !matches!(**w, "the" | "my" | "app" | "window" | "session"))
+        .copied()
+        .collect();
+    words.ends_with([',', '.', ':', ';', '!', '।'])
+        && name.len() > 2
+        && words_of(window).concat().contains(&name)
+}
+
 /// Runs the tiers in order: the alias the user said, the window they described,
 /// the pinned alias, then the focused input. If Jev fails they may have named a
 /// window nobody understood, so `None` makes the caller ask.
 pub async fn decide(
     config: &Config,
+    judge: Option<&Judge>,
     spoken: Option<&str>,
     pinned: Option<&str>,
     transcript: &str,
     candidates: &[Candidate],
 ) -> Result<Option<Decision>> {
     if spoken.is_none() && config.jev.enabled {
-        match Jev::new(&config.jev)?.route(transcript, candidates).await {
+        let answer = match judge.filter(|_| config.jev.on_this_mac) {
+            Some(judge) => Local(judge).route(transcript, candidates).await,
+            None => Jev::new(&config.jev)?.route(transcript, candidates).await,
+        };
+        match answer {
             Ok(None) => {}
             Ok(decision) => return Ok(decision),
             Err(e) => {
@@ -342,10 +492,34 @@ mod tests {
     async fn pick(config: &str, alias: Option<&str>, all: &[Candidate]) -> Option<(String, bool)> {
         let mut config = Config::parse(config).unwrap();
         config.jev.enabled = config.jev.url.contains(":1/");
-        let d = decide(&config, alias, None, "hi", all).await.unwrap()?;
+        let d = decide(&config, None, alias, None, "hi", all)
+            .await
+            .unwrap()?;
         let c = all.iter().find(|c| c.id == d.target_id).unwrap();
         let sure = is_sure(&config, &d, c);
         Some((d.target_id, sure))
+    }
+
+    #[test]
+    fn only_words_that_name_the_window_may_be_cut() {
+        let slack = "Slack / general / Message to #general";
+        for (words, expected) in [
+            ("In Slack,", true),
+            ("Write this in Slack.", true),
+            ("Hey Slack,", true),
+            ("In Slack", false),
+            ("Close Slack,", false),
+            ("In the settings,", false),
+            ("tell the team the build is fixed.", false),
+            ("The Slack login is broken since the last update.", false),
+        ] {
+            assert_eq!(is_address(words, slack), expected, "{words}");
+        }
+        assert!(is_address("Write this in Open Code.", "OpenCode"));
+        assert!(!is_address(
+            "Write this in Open Code.",
+            "Visual Studio Code"
+        ));
     }
 
     #[test]

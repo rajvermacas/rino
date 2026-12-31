@@ -94,6 +94,7 @@ fn main() -> Result<()> {
     let command = cli.command.unwrap_or(Command::Run);
     if matches!(command, Command::Run | Command::Route { .. })
         && config.jev.enabled
+        && !config.jev.on_this_mac
         && !setup::is_app()
     {
         let key = &config.jev.api_key_env;
@@ -175,8 +176,12 @@ fn main() -> Result<()> {
             let handles = ax::scrape();
             let targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
             let (alias, text) = phrases::split_alias(&text, &config);
+            let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
+            // It takes a moment to load.
+            std::thread::sleep(std::time::Duration::from_secs(3));
             let decision = runtime.block_on(router::decide(
                 &config,
+                judge.as_ref(),
                 alias.as_deref(),
                 pin::current(&config)?.as_deref(),
                 &text,

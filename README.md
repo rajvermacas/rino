@@ -15,15 +15,15 @@ A small pill stays at the bottom right, over every app; drag it anywhere. Its **
 Rino's microphone off until you press **Unmute**. Text not yet sent
 stays.
 
-Any short remark of your own that only asks to send works too, such as "okay, I'm
-done, send it" or "ab bhej do", as a sentence of its own.
-
-For other wordings, such as "that's everything from my side", a small model on this
-Mac can judge the last sentence. If it takes it for a closing remark, Rino cuts it off
-and sends the rest. The model is optional and not in the package. Rino looks in
+Any other closing remark works too, such as "that's everything from my side". A small
+model on this Mac judges the last sentence. If it takes it for a closing remark, Rino
+cuts it off and sends the rest. The model is not in the package, and without it only
+**Send** ends a message. Rino looks in
 `~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
 `jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
-(only `8bit` is needed). It uses about 1 GB of memory. If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
+(only `8bit` is needed). It uses about 1 GB of memory.
+
+If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
@@ -85,8 +85,8 @@ speech in memory. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 
 Each finished dictation is sent to OpenRouter with the app names and window titles
-of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, or
-turn Jev off.
+of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, set
+`on_this_mac = true` under `[jev]`, or turn Jev off.
 
 ## Third-party code
 

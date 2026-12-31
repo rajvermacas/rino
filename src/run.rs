@@ -256,6 +256,7 @@ impl App {
         let decision = {
             let deciding = router::decide(
                 &self.config,
+                self.judge.as_ref(),
                 message.alias.as_deref(),
                 pinned.as_deref(),
                 &message.text,

@@ -72,6 +72,8 @@ struct AppDelays {
 #[serde(deny_unknown_fields)]
 pub struct JevConfig {
     pub enabled: bool,
+    /// Ask the model of judge.rs rather than the server at `url`.
+    pub on_this_mac: bool,
     pub url: String,
     pub model: String,
     pub api_key_env: String,
@@ -83,6 +85,7 @@ impl JevConfig {
     /// Uses the jev-style server that `scripts/start.sh --local` runs.
     pub fn use_local(&mut self) {
         self.enabled = true;
+        self.on_this_mac = false;
         self.url = "http://127.0.0.1:8765/v1/systemone".into();
         self.model.clear();
         self.api_key_env.clear();
