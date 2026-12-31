@@ -120,7 +120,8 @@ click it also sends the names of the buttons. It never takes or sends a picture.
 
 At each pause, an LLM on OpenCode gets all you have said for this message. It tells
 whether you broke off, may go on, or are done, and which words were only for Rino, such as
-"send this to the terminal". The others are typed word for word. A message that breaks off
+"send this to the terminal". The others are typed word for word. It starts before Rino
+knows whether you want something done, so it gets the words of requests too. A message that breaks off
 waits for more, or for "send it now". Without a key for the LLM, with Jev off or only on this Mac, or with a start phrase,
 a message is never sent by itself.
 

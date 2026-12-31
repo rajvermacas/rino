@@ -605,13 +605,18 @@ impl<'a> Listener<'a> {
                         hud::mute();
                     }
                     Ending::None => {
-                        let mut text = text;
+                        let said = draft.text(&text);
+                        // "Send it now" is neither part of the message nor of what to do.
+                        let message = judge.and_then(|j| j.strip(&said));
+                        let is_ended = message.is_some();
+                        let said = message.unwrap_or(&said).to_owned();
+                        // Runs while Jev looks for a request, since most are messages.
+                        // Its answer is dropped if this is a request.
+                        let window = started_in.as_ref();
+                        check = start_check(said.clone(), window, quiet_since, is_ended);
                         if draft.clips.is_empty() || is_broken_off {
-                            let said = draft.text(&text);
-                            // "Send it" isn't part of what to do.
-                            let said = judge.and_then(|j| j.strip(&said)).unwrap_or(&said);
                             let started = Instant::now();
-                            let outcome = self.carry_out(started_in.as_ref(), said).await;
+                            let outcome = self.carry_out(window, &said).await;
                             is_broken_off = outcome == Outcome::Unfinished;
                             match outcome {
                                 Outcome::Message | Outcome::Missing | Outcome::Unfinished => {}
@@ -643,19 +648,14 @@ impl<'a> Listener<'a> {
                                 }
                             }
                         }
-                        draft.add(clip(std::mem::take(&mut text)), MAX_DRAFT_SECONDS);
-                        show(waiting.clone(), false, draft.text(""));
-                        let said = draft.text("");
-                        if let Some(message) = judge.and_then(|j| j.strip(&said)) {
-                            let window = started_in.as_ref();
-                            check = start_check(message.to_owned(), window, quiet_since, true);
-                            if check.is_none() {
-                                return Ok(self.finished(message, None, draft));
-                            }
-                            show("Sending…".into(), false, message.to_owned());
-                            continue;
+                        draft.add(clip(text.clone()), MAX_DRAFT_SECONDS);
+                        if !is_ended {
+                            show(waiting.clone(), false, draft.text(""));
+                        } else if check.is_none() {
+                            return Ok(self.finished(&said, None, draft));
+                        } else {
+                            show("Sending…".into(), false, said);
                         }
-                        check = start_check(said, started_in.as_ref(), quiet_since, false);
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
