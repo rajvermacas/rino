@@ -396,6 +396,12 @@ impl<'a> Listener<'a> {
     fn poll(&mut self) -> Result<Option<Vec<f32>>> {
         let Input { mic, audio } = &mut self.input;
         audio.extend(mic.read()?);
+        if window::is_away() {
+            // Any voice in the room could answer a question.
+            audio.clear();
+            self.segmenter.ignore_current();
+            return Ok(None);
+        }
         while audio.len() >= FRAME {
             let frame: Vec<f32> = audio.drain(..FRAME).collect();
             let score = self.vad.score(&frame)?;
@@ -549,8 +555,11 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
+                    let said = judge
+                        .and_then(|j| j.strip(&said))
+                        .or_else(|| phrases::strip_stop(&said, self.config))
+                        .unwrap_or(&said);
                     let exact = check.filter(|c| c.said == said).and_then(|c| c.exact());
-                    let said = phrases::strip_stop(&said, self.config).unwrap_or(&said);
                     tracing::info!("sent by click");
                     return Ok(Message::Finished {
                         wake: Wake {
@@ -799,39 +808,46 @@ impl<'a> Listener<'a> {
         let command = Jev::new(&self.config.jev)?
             .command(said, is_step, &names, &scene)
             .await?;
-        match (command, window) {
-            (Some(Command::Unfinished), _) => Ok(Outcome::Unfinished),
-            (Some(Command::Message), _) => Ok(Outcome::Message),
-            (Some(Command::Steps), _) if !is_step => self.take_steps(window, said).await,
-            (Some(Command::Open(app)), _) => {
-                ensure!(open(&apps.swap_remove(app)), "it didn't open");
-                Ok(Outcome::Opened)
-            }
-            (Some(Command::Click), Some(window)) => self.click(window, said).await,
-            (Some(Command::Write(id, after)), Some(window)) => {
-                let target = targets.iter().find(|t| t.info.id == id);
-                let target = target.context("the text box is gone")?;
-                busy("Writing…", said);
-                let label = &target.info.ax_label_or_placeholder;
-                let text = writer::write(&self.config.llm, app, &title, label, said).await?;
-                tracing::info!("to write {text:?} in {label:?}, then {after:?}");
-                ensure!(window.is_current(), "another window is in front now");
-                run::paste(self.config, target, &text, after == After::Return)?;
-                if after == After::Send && self.config.press_return {
-                    // The button often appears or lights up only now.
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    let ask = format!("Post or send the text just written in “{label}”");
-                    // The text is in its box already, so it isn't a message any more.
-                    let sent = self.click(window, &ask).await;
-                    if !matches!(sent, Ok(Outcome::Done)) {
-                        tracing::warn!("written, but not sent: {sent:?}");
-                        return Ok(Outcome::Stopped("Written, but not sent".into()));
-                    }
+        let doing = async {
+            match (command, window) {
+                (Some(Command::Unfinished), _) => Ok(Outcome::Unfinished),
+                (Some(Command::Message), _) => Ok(Outcome::Message),
+                (Some(Command::Steps), _) if !is_step => self.take_steps(window, said).await,
+                (Some(Command::Open(app)), _) => {
+                    ensure!(open(&apps.swap_remove(app)), "it didn't open");
+                    Ok(Outcome::Opened)
                 }
-                Ok(Outcome::Done)
+                (Some(Command::Click), Some(window)) => self.click(window, said).await,
+                (Some(Command::Write(id, after)), Some(window)) => {
+                    let target = targets.iter().find(|t| t.info.id == id);
+                    let target = target.context("the text box is gone")?;
+                    busy("Writing…", said);
+                    let label = &target.info.ax_label_or_placeholder;
+                    let text = writer::write(&self.config.llm, app, &title, label, said).await?;
+                    tracing::info!("to write {text:?} in {label:?}, then {after:?}");
+                    ensure!(window.is_current(), "another window is in front now");
+                    run::paste(self.config, target, &text, after == After::Return)?;
+                    if after == After::Send && self.config.press_return {
+                        // The button often appears or lights up only now.
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        let ask = format!("Post or send the text just written in “{label}”");
+                        // The text is in its box already, so it isn't a message any more.
+                        let sent = self.click(window, &ask).await;
+                        if !matches!(sent, Ok(Outcome::Done)) {
+                            tracing::warn!("written, but not sent: {sent:?}");
+                            return Ok(Outcome::Stopped("Written, but not sent".into()));
+                        }
+                    }
+                    Ok(Outcome::Done)
+                }
+                _ => Ok(Outcome::Missing),
             }
-            _ => Ok(Outcome::Missing),
-        }
+        };
+        // It may be done in part, so the words are no message any more.
+        Ok(doing.await.unwrap_or_else(|e: anyhow::Error| {
+            tracing::warn!("not done: {e:#}");
+            Outcome::Stopped(said.to_owned())
+        }))
     }
 
     /// Clicks what does `said` in `window`.

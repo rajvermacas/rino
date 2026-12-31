@@ -122,7 +122,7 @@ At each pause, an LLM on OpenCode gets all you have said for this message. It te
 whether you broke off, may go on, or are done, and which words were only for Rino, such as
 "send this to the terminal". The others are typed word for word. It starts before Rino
 knows whether you want something done, so it gets the words of requests too. A message that breaks off
-waits for more, or for "send it now". Without a key for the LLM, with Jev off or only on this Mac, or with a start phrase,
+waits for more, or for "send it now". Without a key for the LLM, with Jev off or `on_this_mac` set, or with a start phrase,
 a message is never sent by itself.
 
 An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the

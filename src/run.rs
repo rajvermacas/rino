@@ -328,8 +328,10 @@ impl App {
         }
         // The LLM may know the place already. Without a word about it, it is the cursor's.
         let is_free = alias.is_none() && !message.ask;
-        let exact = message.exact.filter(|_| is_free);
-        let known = exact.as_ref().and_then(|e| {
+        // A spoken alias is still in the LLM's text.
+        let is_whole = message.alias.is_none() && !message.ask;
+        let exact = message.exact.filter(|_| is_whole);
+        let known = exact.as_ref().filter(|_| is_free).and_then(|e| {
             let named = |t: &&Target| t.input.is_some() && t.input == e.input;
             let (target, reason) = match targets.iter().find(named) {
                 Some(target) => (Some(target), "named by the speaker"),

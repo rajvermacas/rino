@@ -110,10 +110,17 @@ impl Reading {
     }
 }
 
-/// Where `part` is in `text`, if it is there only once.
+/// Where `part` is in `text`, if it is there only once, and not inside a word.
 fn once(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
     let start = text.find(part)?;
-    (text.rfind(part) == Some(start)).then(|| start..start + part.len())
+    let end = start + part.len();
+    let is_cut = |a: Option<char>, b: Option<char>| {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.is_alphanumeric() && b.is_alphanumeric())
+    };
+    let is_inside = is_cut(text[..start].chars().next_back(), part.chars().next())
+        || is_cut(part.chars().next_back(), text[end..].chars().next());
+    (text.rfind(part) == Some(start) && !is_inside).then_some(start..end)
 }
 
 /// Whether the speaker is finished, which words are the message, and which of `boxes`
@@ -280,6 +287,13 @@ mod tests {
         }
         assert!(reading_of("done").is_err());
         assert!(reading_of(r#"{"state":"maybe","leave_out":[]}"#).is_err());
+    }
+
+    #[test]
+    fn nothing_is_cut_out_of_a_word() {
+        assert_eq!(once("rename it", "name"), None);
+        assert_eq!(once("names", "name"), None);
+        assert_eq!(once("a name, please", "name"), Some(2..6));
     }
 
     #[test]
