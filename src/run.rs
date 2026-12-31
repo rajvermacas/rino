@@ -14,6 +14,7 @@ use crate::{
     pin, router,
     state::{Event, State},
     tiny::Tiny,
+    turn::Turn,
     vad::Silero,
     wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
@@ -69,6 +70,7 @@ pub struct App {
     /// Absent when Hex does the listening, after a start phrase.
     tiny: Option<Tiny>,
     judge: Option<Judge>,
+    turn: Turn,
     /// The window of the last message, offered first when Rino has to ask.
     last: Option<ax::Element>,
     state: State,
@@ -87,6 +89,7 @@ impl App {
             hex,
             tiny,
             judge,
+            turn: Turn::default(),
             last: None,
             state: State::Idle,
         })
@@ -151,7 +154,7 @@ impl App {
                     match listener
                         .wait_for_message(
                             tiny,
-                            self.judge.as_ref(),
+                            (self.judge.as_ref(), &self.turn),
                             &mut unsent,
                             &mut started_in,
                             audio,

@@ -10,25 +10,34 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlStateValueOff,
+    NSControlStateValueOn, NSFont, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSTextField, NSVariableStatusItemLength, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 176.0;
+const HEIGHT: f64 = 252.0;
 const PAD: f64 = 20.0;
+
+/// Where macOS keeps the checkbox, in this app's preferences.
+const AUTO_SEND: &str = "autoSend";
 
 /// The name of the API key, once the config is known.
 static KEY_NAME: OnceLock<String> = OnceLock::new();
+
+/// Whether to send without a closing remark once the speaker sounds finished.
+pub fn auto_send() -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(AUTO_SEND))
+}
 
 struct Settings {
     window: Retained<NSWindow>,
     /// Shows the saved key, masked, until another is typed over it.
     key: Retained<NSTextField>,
     status: Retained<NSTextField>,
+    auto_send: Retained<NSButton>,
     /// Buttons and menus do not keep their target alive.
     _target: Retained<Actions>,
     _icon: Retained<NSStatusItem>,
@@ -49,6 +58,14 @@ define_class!(
         #[unsafe(method(open:))]
         fn open_action(&self, _: Option<&NSObject>) {
             open();
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(toggle:))]
+        fn toggle(&self, sender: &NSButton) {
+            let is_on = sender.state() == NSControlStateValueOn;
+            NSUserDefaults::standardUserDefaults()
+                .setBool_forKey(is_on, &NSString::from_str(AUTO_SEND));
         }
 
         // SAFETY: the signature is that of an action method.
@@ -147,6 +164,11 @@ pub fn open() {
                 NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
                 settings.window.makeKeyAndOrderFront(None);
                 settings.show_key();
+                settings.auto_send.setState(if auto_send() {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
             }
         });
     });
@@ -236,6 +258,26 @@ impl Settings {
             )
         };
         button.setKeyEquivalent(&NSString::from_str("\r"));
+        // SAFETY: as above.
+        let auto_send = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Send when I sound finished"),
+                Some(target.as_ref()),
+                Some(sel!(toggle:)),
+                main,
+            )
+        };
+        auto_send.setFrame(rect(PAD - 2.0, 214.0, inner, 20.0));
+        let auto_note = NSTextField::wrappingLabelWithString(
+            &NSString::from_str(
+                "Without a phrase like “yeah done”. Rino counts down first: keep talking, or say \
+                 “cancel”, to stop it.",
+            ),
+            main,
+        );
+        auto_note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        auto_note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        auto_note.setFrame(rect(PAD + 18.0, 178.0, inner - 18.0, 32.0));
         let version = NSTextField::labelWithString(&NSString::from_str(&version()), main);
         version.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         version.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -249,11 +291,14 @@ impl Settings {
             content.addSubview(&status);
             content.addSubview(&button);
             content.addSubview(&version);
+            content.addSubview(&auto_send);
+            content.addSubview(&auto_note);
         }
         Self {
             window,
             key,
             status,
+            auto_send,
             _target: target,
             _icon: icon,
         }

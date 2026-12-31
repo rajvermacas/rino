@@ -21,6 +21,7 @@ pub struct Config {
     pub abort_phrase: String,
     pub abort_phrase_variants: Vec<String>,
     pub match_threshold: f64,
+    pub auto_send_seconds: u64,
     pub listen_during_capture: bool,
     pub chime_pause_ms: u64,
     restore_clipboard_delay_ms: u64,
