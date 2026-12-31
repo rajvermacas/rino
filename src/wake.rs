@@ -440,9 +440,10 @@ pub struct Listener<'a> {
     tiny: Option<&'a Tiny>,
     vad: &'a mut Silero,
     segmenter: Segmenter,
-    /// Frames without speech since the detector last started afresh, if a short answer
-    /// is expected.
-    quiet_frames: Option<usize>,
+    /// For how long there has been no speech.
+    quiet_frames: usize,
+    /// Whether a single short word may answer a question.
+    expects_answer: bool,
     input: Input,
 }
 
@@ -469,7 +470,8 @@ impl<'a> Listener<'a> {
             tiny,
             vad,
             segmenter: Segmenter::new(&config.vad),
-            quiet_frames: None,
+            quiet_frames: 0,
+            expects_answer: false,
             input,
         }
     }
@@ -495,13 +497,12 @@ impl<'a> Listener<'a> {
             if let Some(utterance) = self.segmenter.push(&frame, score) {
                 return Ok(Some(utterance));
             }
-            if let Some(quiet) = &mut self.quiet_frames {
-                let is_quiet = score < 0.15 && self.segmenter.current().is_none();
-                *quiet = if is_quiet { *quiet + 1 } else { 0 };
-                if *quiet >= QUIET_FRAMES {
-                    *quiet = 0;
-                    self.vad.forget();
-                }
+            // Or else it hardly notices a short word, such as "hello".
+            let is_quiet = score < 0.15 && self.segmenter.current().is_none();
+            self.quiet_frames = if is_quiet { self.quiet_frames + 1 } else { 0 };
+            if self.quiet_frames >= QUIET_FRAMES {
+                self.quiet_frames = 0;
+                self.vad.forget();
             }
         }
         Ok(None)
@@ -522,7 +523,7 @@ impl<'a> Listener<'a> {
     /// For a question that a single short word may answer.
     pub fn expect_short_answer(&mut self) {
         self.segmenter.expect_short_answer();
-        self.quiet_frames = Some(0);
+        self.expects_answer = true;
         self.vad.forget();
     }
 
@@ -533,7 +534,7 @@ impl<'a> Listener<'a> {
     /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.tiny {
-            Some(tiny) if self.quiet_frames.is_some() => tiny.transcribe_answer(audio),
+            Some(tiny) if self.expects_answer => tiny.transcribe_answer(audio),
             Some(tiny) => tiny.transcribe(audio, Language::English),
             None => self.hex.transcribe(audio).await,
         }
@@ -679,6 +680,9 @@ impl<'a> Listener<'a> {
                 }
                 is_hex_dictating = self.is_hex_dictating().await;
                 next_refresh = Instant::now() + REFRESH;
+            }
+            if was_speaking && !is_speaking && utterance.is_none() {
+                tracing::info!("too short, ignored");
             }
             was_speaking = is_speaking;
             if is_speaking || utterance.is_some() {
