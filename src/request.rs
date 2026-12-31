@@ -49,13 +49,18 @@ fn words(part: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `text` is only words such as "okay" and "yes please".
+pub fn is_filler(text: &str) -> bool {
+    words(text).iter().all(|w| FILLERS.contains(&w.as_str()))
+}
+
 /// The text before the closing remark, if it ends with one.
 pub fn strip(text: &str) -> Option<&str> {
     strip_sentences(text).or_else(|| strip_run_on(text))
 }
 
-fn is_remark(word: &String) -> bool {
-    [ASKS, FILLERS].iter().any(|l| l.contains(&word.as_str()))
+fn is_remark(word: &str) -> bool {
+    [ASKS, FILLERS].iter().any(|l| l.contains(&word))
 }
 
 /// Without punctuation, as in "fix it yes I am done", a remark must open with a
@@ -73,7 +78,7 @@ fn strip_run_on(text: &str) -> Option<&str> {
         let first = remark.first()?.as_str();
         let opens = matches!(first, "yes" | "yeah" | "yep" | "okay" | "ok" | "haan");
         let asks = remark.iter().any(|w| ASKS.contains(&w.as_str()));
-        (opens && asks && remark.iter().all(is_remark)).then(|| text[..start].trim_end())
+        (opens && asks && remark.iter().all(|w| is_remark(w))).then(|| text[..start].trim_end())
     })
 }
 
@@ -92,7 +97,7 @@ fn strip_sentences(text: &str) -> Option<&str> {
             .find(|(_, c)| is_end(*c) || *c == ',')
             .map_or(0, |(i, c)| i + c.len_utf8());
         let part = words(&body[start..]);
-        if part.is_empty() || !part.iter().all(is_remark) {
+        if part.is_empty() || !part.iter().all(|w| is_remark(w)) {
             break;
         }
         remark.splice(0..0, part);

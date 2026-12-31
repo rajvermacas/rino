@@ -1,6 +1,7 @@
 mod audio;
 mod config;
 mod hex;
+mod judge;
 mod macos;
 mod phrases;
 mod pin;

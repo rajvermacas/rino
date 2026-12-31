@@ -4,6 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     config::Config,
     hex::Hex,
+    judge::Judge,
     macos::hud::{self, Click, View},
     phrases::{self, Wake},
     sound,
@@ -57,6 +58,16 @@ impl Draft {
         while total > max_seconds * RATE && self.clips.len() > 1 {
             total -= self.clips.remove(0).samples;
         }
+    }
+
+    /// Keeps only the first `length` bytes of `text("")`.
+    fn truncate(&mut self, length: usize) {
+        let mut start = 0;
+        for clip in &mut self.clips {
+            clip.text.truncate(length.saturating_sub(start));
+            start += clip.text.len() + 1;
+        }
+        self.clips.retain(|c| !c.text.is_empty());
     }
 
     /// All that was said so far, followed by what is being said now.
@@ -317,6 +328,7 @@ impl<'a> Listener<'a> {
     pub async fn wait_for_message(
         &mut self,
         tiny: &Tiny,
+        judge: Option<&Judge>,
         draft: &mut Draft,
         mut audio: Option<Vec<f32>>,
     ) -> Result<Message> {
@@ -390,8 +402,20 @@ impl<'a> Listener<'a> {
                         });
                     }
                     Ending::None => {
+                        let has_words = !text.is_empty();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
+                        if !has_words {
+                            continue;
+                        }
+                        let said = draft.text("");
+                        if let Some(rest) = judge.and_then(|j| j.strip(&said)) {
+                            draft.truncate(rest.len());
+                            return Ok(Message::Finished {
+                                wake: self.finish(rest),
+                                draft: Some(std::mem::take(draft)),
+                            });
+                        }
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
@@ -467,6 +491,10 @@ mod tests {
         };
         draft.add(noise, 10);
         assert_eq!(draft.text(""), "part 2 part 3");
+        draft.truncate("part 2 pa".len());
+        assert_eq!(draft.text(""), "part 2 pa");
+        draft.truncate("part 2".len());
+        assert_eq!(draft.text(""), "part 2");
     }
 
     #[test]

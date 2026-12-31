@@ -1,8 +1,9 @@
 //! The hands-free loop: start phrase, dictation, routing, preview, paste.
 
 use crate::{
-    config::Config,
+    config::{self, Config},
     hex::{Dictation, Hex},
+    judge::Judge,
     macos::{
         ax::{self, Target},
         hud::{self, Click, View},
@@ -67,6 +68,7 @@ pub struct App {
     hex: Hex,
     /// Absent when Hex does the listening, after a start phrase.
     tiny: Option<Tiny>,
+    judge: Option<Judge>,
     state: State,
 }
 
@@ -74,10 +76,15 @@ impl App {
     pub fn new(config: Config) -> Result<Self> {
         let hex = Hex::new(config.hex.clone())?;
         let tiny = Tiny::for_config(&config)?;
+        let judge = match tiny {
+            Some(_) => Judge::start(&config::data_dir()?.join("jev-style")),
+            None => None,
+        };
         Ok(Self {
             config,
             hex,
             tiny,
+            judge,
             state: State::Idle,
         })
     }
@@ -137,7 +144,10 @@ impl App {
                     return Ok(Some((wake, None)));
                 };
                 Ok(
-                    match listener.wait_for_message(tiny, &mut unsent, audio).await? {
+                    match listener
+                        .wait_for_message(tiny, self.judge.as_ref(), &mut unsent, audio)
+                        .await?
+                    {
                         wake::Message::Finished { wake, draft } => {
                             Some((wake, draft.map(|d| (d, listener.into_input()))))
                         }
