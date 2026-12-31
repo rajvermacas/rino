@@ -13,7 +13,6 @@ mod setup;
 mod sound;
 mod state;
 mod tiny;
-mod turn;
 mod vad;
 mod wake;
 

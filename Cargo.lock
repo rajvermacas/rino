@@ -1500,7 +1500,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "ort",
- "realfft",
  "reqwest",
  "rtrb",
  "rubato",

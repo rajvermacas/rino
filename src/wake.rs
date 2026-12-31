@@ -8,12 +8,10 @@ use crate::{
     macos::{
         ax::{self, Focus},
         hud::{self, Click, View},
-        settings,
     },
     phrases::{self, Wake},
     sound,
     tiny::{Language, Tiny},
-    turn::Turn,
     vad::{FRAME, Segmenter, Silero},
 };
 use anyhow::Result;
@@ -32,8 +30,6 @@ const LOOSE_MATCH: f64 = 0.5;
 const SHORT_CLIP: usize = RATE * 2;
 /// A closing remark by itself takes less than this, with the silence around it.
 const SHORT_REMARK: usize = RATE * 4;
-/// Fewer words are more likely a remark to someone nearby than a message.
-const MIN_AUTO_WORDS: usize = 3;
 const MAX_DRAFT_SECONDS: usize = 30 * 60;
 
 /// What has been said since the last long silence, kept only in memory.
@@ -347,7 +343,7 @@ impl<'a> Listener<'a> {
     pub async fn wait_for_message(
         &mut self,
         tiny: &Tiny,
-        (judge, turn): (Option<&Judge>, &Turn),
+        judge: Option<&Judge>,
         draft: &mut Draft,
         started_in: &mut Option<Focus>,
         mut audio: Option<Vec<f32>>,
@@ -357,9 +353,6 @@ impl<'a> Listener<'a> {
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
-        // When to send without being asked, if the speaker sounded finished.
-        let wait = Duration::from_secs(self.config.auto_send_seconds);
-        let mut send_at: Option<Instant> = None;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -368,10 +361,6 @@ impl<'a> Listener<'a> {
                 None => self.poll()?,
             };
             match hud::take_click() {
-                Some(Click::Cancel) if send_at.is_some() => {
-                    send_at = None;
-                    show(waiting.clone(), false, draft.text(""));
-                }
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
                     self.segmenter.ignore_current();
@@ -409,12 +398,6 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH;
             }
             was_speaking = is_speaking;
-            if is_hex_dictating || !settings::auto_send() {
-                send_at = None;
-            } else if is_speaking && send_at.is_some() {
-                // A noise only holds it up. Words end it, below.
-                send_at = Some(Instant::now() + wait);
-            }
             if let Some(audio) = utterance {
                 if is_hex_dictating || self.is_hex_dictating().await {
                     show(waiting.clone(), false, draft.text(""));
@@ -422,14 +405,6 @@ impl<'a> Listener<'a> {
                 }
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
-                let was_counting = send_at.is_some();
-                if !text.is_empty() {
-                    send_at = None;
-                }
-                if was_counting && sound::strip_suffix(&text, "cancel") == Some("") {
-                    show(waiting.clone(), false, draft.text(""));
-                    continue;
-                }
                 let ending = ending(&text, &audio, language, tiny, self.config)?;
                 let clip = |text| Clip {
                     samples: audio.len(),
@@ -465,33 +440,8 @@ impl<'a> Listener<'a> {
                                 draft: Some(std::mem::take(draft)),
                             });
                         }
-                        if settings::auto_send()
-                            && said.split_whitespace().count() >= MIN_AUTO_WORDS
-                            && !phrases::is_thinking(&said)
-                            && turn.is_finished(&audio)?
-                        {
-                            tracing::info!("sounds finished");
-                            send_at = Some(Instant::now() + wait);
-                        }
                     }
                 }
-            } else if let Some(at) = send_at.filter(|_| !is_speaking) {
-                let left = at.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    tracing::info!("sent without being asked");
-                    return Ok(Message::Finished {
-                        wake: self.finish(&draft.text("")),
-                        draft: Some(std::mem::take(draft)),
-                    });
-                }
-                hud::show(View {
-                    status: format!("Sending in {}…", left.as_secs() + 1),
-                    text: draft.text(""),
-                    cancel: "Wait",
-                    mute: "Mute",
-                    can_send: true,
-                    ..View::default()
-                });
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
                 let started = Instant::now();
                 let current = self.segmenter.current().unwrap_or_default();

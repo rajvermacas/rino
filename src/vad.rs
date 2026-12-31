@@ -4,22 +4,10 @@ use crate::{audio::RATE, config::VadConfig};
 use anyhow::{Result, anyhow};
 use ort::{environment::Environment, session::Session, value::Tensor};
 use std::collections::VecDeque;
-use std::sync::Mutex;
 
 /// Silero reads 32 ms at a time, preceded by the last 4 ms of the frame before.
 pub const FRAME: usize = 512;
 const CONTEXT: usize = 64;
-/// ONNX Runtime allows only one of these per process, so all models share it.
-pub fn environment() -> Result<Environment> {
-    static SHARED: Mutex<Option<Environment>> = Mutex::new(None);
-    let mut shared = SHARED.lock().expect("no code panics with this lock");
-    if let Some(env) = shared.as_ref() {
-        return Ok(env.clone());
-    }
-    let env = ort::init().with_telemetry(false).build()?;
-    Ok(shared.insert(env).clone())
-}
-
 const MODEL: &[u8] = include_bytes!("../assets/silero_vad.onnx");
 
 pub struct Silero {
@@ -30,7 +18,8 @@ pub struct Silero {
 
 impl Silero {
     pub fn new() -> Result<Self> {
-        Self::with_env(&environment()?)
+        let env = ort::init().with_telemetry(false).build()?;
+        Self::with_env(&env)
     }
 
     fn with_env(env: &Environment) -> Result<Self> {

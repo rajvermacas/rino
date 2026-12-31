@@ -23,14 +23,7 @@ Mac can judge the last sentence. If it takes it for a closing remark, Rino cuts 
 and sends the rest. The model is optional and not in the package. Rino looks in
 `~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
 `jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
-(only `8bit` is needed). It uses about 1 GB of memory.
-
-With **Send when I sound finished** turned on in Settings, no phrase is needed. Smart Turn
-(`assets/smart_turn.onnx`, BSD-2-Clause) hears from your voice whether a sentence is
-finished, and Rino then counts down from 8 seconds (`auto_send_seconds`). Keep talking, say
-"cancel" or press **Wait** to stop it. A long pause after a full sentence sends too early.
-
-If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
+(only `8bit` is needed). It uses about 1 GB of memory. If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in

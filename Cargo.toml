@@ -17,7 +17,6 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 ort = "=2.0.0-rc.15"
-realfft = "3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 rtrb = "0.4"
 rubato = "5"

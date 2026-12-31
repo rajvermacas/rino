@@ -49,8 +49,6 @@ abort_phrase = "cancel prompt"
 abort_phrase_variants = ["cancel the prompt", "clear prompt", "clear the prompt"]
 # How alike heard and configured phrases must be, 0.0 to 1.0.
 match_threshold = 0.85
-# With "Send when I sound finished" turned on in Settings: how long to wait then.
-auto_send_seconds = 8
 
 # Keep the microphone open while Hex records, so the abort phrase works at once
 # and the stop phrase works on Hex models that don't stream. Off by default:
