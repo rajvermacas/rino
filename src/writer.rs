@@ -24,14 +24,14 @@ Chat, \"usse kaho main ghar par hoon\" -> main ghar par hoon
 Web address, \"example dot org slash help\" -> example.org/help";
 
 const PLAN: &str = r#"You split a spoken request to a voice app on a Mac into steps. Speech recognition may have misheard words, so correct names of apps, sites and well-known things.
-Answer only with a JSON array. Each step is one of:
+Answer only with JSON: {"steps": [...]}. Each step is one of:
 {"site": "https://..."} goes to a website. Use the real address. Only for websites that are named.
 {"do": "..."} is one action in the window in front then: open an app, click one thing, or write into one box. Use the speaker's words, but make each step clear by itself, without "it" or "one of them".
 A search is one step, not a click and a typing. Leave out opening a browser if a website follows and no browser is named. Never add steps that were not asked for.
-"open Chrome, go to wikipedia and look up tigers" -> [{"do":"open Chrome"},{"site":"https://www.wikipedia.org"},{"do":"search for tigers"}]
-"open Reddit and look for cat pictures" -> [{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]
-"search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
-"start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
+"open Chrome, go to wikipedia and look up tigers" -> {"steps":[{"do":"open Chrome"},{"site":"https://www.wikipedia.org"},{"do":"search for tigers"}]}
+"open Reddit and look for cat pictures" -> {"steps":[{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]}
+"search for jazz and play one of them" -> {"steps":[{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]}
+"start a new chat and ask how tides work" -> {"steps":[{"do":"start a new chat"},{"do":"ask how tides work"}]}"#;
 /// It says what each answer is for and leaves the judgement to the LLM. Lists of phrases
 /// did no better in tests, and a wrong rule among them made it ignore closing words.
 const READ: &str = r#"You sit between a speaker and the text boxes on their screen, like a good human typist. They dictate freely, usually a message for an AI assistant in one of the boxes, and pause to think. At each pause you get all they have said so far for this message, the app and window in front, its boxes, and the apps on this Mac. Understand what they mean and what they want to happen now.
@@ -334,7 +334,27 @@ pub enum Step {
 /// The steps that `request` asks for, in order.
 pub async fn plan(config: &LlmConfig, app: &str, window: &str, request: &str) -> Result<Vec<Step>> {
     let input = json!({"app": app, "window": window, "request": request});
-    steps_of(&ask(config, PLAN, &input.to_string()).await?)
+    let text = ask_for(config, PLAN, &input.to_string(), Some(plan_schema())).await?;
+    steps_of(&text)
+}
+
+fn plan_schema() -> Value {
+    let step = |name: &str| {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": [name],
+            "properties": {name: {"type": "string"}},
+        })
+    };
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["steps"],
+        "properties": {
+            "steps": {"type": "array", "items": {"anyOf": [step("site"), step("do")]}},
+        },
+    })
 }
 
 fn steps_of(text: &str) -> Result<Vec<Step>> {
@@ -376,7 +396,8 @@ Answer only with JSON that has every question's name and the id of the answer th
 /// Answers multiple-choice questions. It is sure of every answer.
 pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Result<Value> {
     let input = json!({"state": state, "questions": questions});
-    let text = ask(config, CHOOSE, &input.to_string()).await?;
+    let schema = choice_schema(questions);
+    let text = ask_for(config, CHOOSE, &input.to_string(), Some(schema)).await?;
     let object = text.find('{').zip(text.rfind('}'));
     let object = object.and_then(|(start, end)| text.get(start..=end));
     let chosen: Map<String, Value> = serde_json::from_str(object.context("no choice")?)?;
@@ -389,6 +410,28 @@ pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Res
         })
         .collect();
     Ok(json!({ "answers": answers }))
+}
+
+/// Allows only the ids of the criteria, or null.
+fn choice_schema(questions: &Value) -> Value {
+    let questions = questions.as_object().into_iter().flatten();
+    let properties: Map<String, Value> = questions
+        .map(|(name, question)| {
+            let criteria = question["criteria"].as_object().into_iter().flatten();
+            let ids = criteria.map(|(id, _)| Value::from(id.as_str()));
+            let ids: Vec<Value> = ids.chain([Value::Null]).collect();
+            (
+                name.clone(),
+                json!({"type": ["string", "null"], "enum": ids}),
+            )
+        })
+        .collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": properties.keys().collect::<Vec<_>>(),
+        "properties": properties,
+    })
 }
 
 /// Every request stands alone: no earlier ones go along.
@@ -465,6 +508,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_choice_allows_only_the_known_ids() {
+        let questions = json!({"control": {"criteria": {"c0": "Close", "c1": "New session"}}});
+        let schema = choice_schema(&questions);
+        assert_eq!(schema["required"], json!(["control"]));
+        let allowed = &schema["properties"]["control"]["enum"];
+        assert_eq!(*allowed, json!(["c0", "c1", null]));
+    }
+
+    #[test]
     fn the_llm_quotes_the_ending_before_it_judges() {
         let schema = reading_schema().to_string();
         let at = |name: &str| schema.find(&format!("\"{name}\":{{")).unwrap();
@@ -485,7 +537,8 @@ mod tests {
 
     #[test]
     fn steps_are_read_in_order() {
-        let steps = steps_of("```json\n[{\"site\":\"https://a.org\"},{\"do\":\"play\"}]\n```");
+        let steps =
+            steps_of("```json\n{\"steps\":[{\"site\":\"https://a.org\"},{\"do\":\"play\"}]}\n```");
         let expected = vec![Step::Site("https://a.org".into()), Step::Do("play".into())];
         assert_eq!(steps.unwrap(), expected);
         assert!(steps_of("[]").is_err());
