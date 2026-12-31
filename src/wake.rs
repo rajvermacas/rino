@@ -2,9 +2,8 @@
 
 use crate::{
     audio::{Mic, RATE},
-    config::{Config, LlmConfig},
+    config::Config,
     hex::Hex,
-    judge::Judge,
     macos::{
         ax::{self, Element, Focus},
         hud::{self, Click, View},
@@ -173,7 +172,7 @@ fn open(app: &Installed) -> bool {
 }
 
 /// Whether a stretch of speech ends with a command. Whether the message is
-/// finished is for the model in judge.rs to say.
+/// finished is for the LLM to say.
 fn ending(text: &str, config: &Config) -> Ending {
     if phrases::is_abort(text, config) {
         return Ending::Abort;
@@ -217,35 +216,24 @@ pub enum Message {
 
 /// The LLM's view of the message at a pause.
 struct Check {
-    /// All that was said, for the LLM.
+    /// All that was said.
     heard: String,
-    /// The same without a closing remark, in case the LLM fails.
-    said: String,
+    /// The message, if it ends with well-known closing words. Only for when the LLM fails.
+    ended: Option<String>,
     inputs: Vec<Option<Element>>,
-    /// Stops when this is dropped.
     /// Stops when this is dropped.
     task: JoinSet<Result<Reading>>,
     reading: Option<Reading>,
     quiet_since: Instant,
-    /// The speaker said "send it now", so only the reading is missing.
-    is_ended: bool,
 }
 
 impl Check {
-    /// `heard` is `said` with any closing remark, which may name the box: "send this
-    /// to the terminal".
-    fn start(
-        config: &LlmConfig,
-        heard: String,
-        said: String,
-        window: Option<&Focus>,
-        quiet_since: Instant,
-        is_ended: bool,
-    ) -> Self {
+    fn start(config: &Config, heard: String, window: Option<&Focus>, quiet_since: Instant) -> Self {
         let targets = window.map(Focus::targets).unwrap_or_default();
         let names: Vec<String> = targets.iter().map(|t| t.info.option()).collect();
         let mut task = JoinSet::new();
-        let (config, text) = (config.clone(), heard.clone());
+        let ended = phrases::strip_stop(&heard, config).map(str::to_owned);
+        let (config, text) = (config.llm.clone(), heard.clone());
         task.spawn(async move {
             match writer::read(&config, &text, &names).await {
                 Ok(reading) => Ok(reading),
@@ -257,12 +245,11 @@ impl Check {
         });
         Self {
             heard,
-            said,
+            ended,
             inputs: targets.into_iter().map(|t| t.input).collect(),
             task,
             reading: None,
             quiet_since,
-            is_ended,
         }
     }
 
@@ -293,19 +280,29 @@ impl Check {
     /// Whether to send the message now.
     fn is_due(&self) -> bool {
         let Some(reading) = &self.reading else {
-            return self.is_ended && self.task.is_empty() && !self.said.is_empty();
+            let is_message = self.ended.as_ref().is_some_and(|m| !m.is_empty());
+            return self.task.is_empty() && is_message;
         };
         // Only words for Rino so far, such as "send this to the terminal".
         if reading.message(&self.heard).is_empty() {
             return false;
         }
         let silence = match reading.state {
-            _ if self.is_ended => return true,
+            State::Send => return true,
             State::Cut => return false,
             State::Open => OPEN_SILENCE,
             State::Done => DONE_SILENCE,
         };
         self.quiet_since.elapsed() >= silence
+    }
+
+    /// What was said, without closing words at the end.
+    fn said(&self) -> &str {
+        match (&self.reading, &self.ended) {
+            (Some(reading), _) => reading.without_closing(&self.heard),
+            (None, Some(message)) => message,
+            (None, None) => &self.heard,
+        }
     }
 
     /// What to type. `None` if the LLM failed, or left nothing over.
@@ -316,7 +313,7 @@ impl Check {
         (!text.is_empty()).then(|| Exact {
             text,
             input: place.and_then(|i| self.inputs.get(i)?.clone()),
-            has_instruction: reading.has_instruction(&self.said),
+            has_instruction: reading.has_instruction(),
         })
     }
 }
@@ -511,7 +508,6 @@ impl<'a> Listener<'a> {
     pub async fn wait_for_message(
         &mut self,
         tiny: &Tiny,
-        judge: Option<&Judge>,
         draft: &mut Draft,
         started_in: &mut Option<Focus>,
         mut audio: Option<Vec<f32>>,
@@ -528,8 +524,8 @@ impl<'a> Listener<'a> {
         } else {
             by_remark.clone()
         };
-        let start_check = |heard: String, said: String, window: Option<&Focus>, since, is_ended| {
-            reads.then(|| Check::start(llm, heard, said, window, since, is_ended))
+        let start_check = |heard: String, window: Option<&Focus>, quiet_since| {
+            reads.then(|| Check::start(config, heard, window, quiet_since))
         };
         let mut check: Option<Check> = None;
         let mut next_refresh = Instant::now();
@@ -566,11 +562,12 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
-                    let said = judge
-                        .and_then(|j| j.strip(&said))
-                        .or_else(|| phrases::strip_stop(&said, self.config))
-                        .unwrap_or(&said);
-                    let exact = check.filter(|c| c.said == said).and_then(|c| c.exact());
+                    let check = check.filter(|c| c.heard == said);
+                    let exact = check.as_ref().and_then(Check::exact);
+                    let said = match &check {
+                        Some(check) => check.said(),
+                        None => phrases::strip_stop(&said, config).unwrap_or(&said),
+                    };
                     tracing::info!("sent by click");
                     return Ok(Message::Finished {
                         wake: Wake {
@@ -596,7 +593,7 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH;
             }
             was_speaking = is_speaking;
-            if let Some(check) = check.as_mut().filter(|c| is_speaking && !c.is_ended) {
+            if let Some(check) = check.as_mut().filter(|_| is_speaking) {
                 check.quiet_since = Instant::now();
             }
             if let Some(audio) = utterance {
@@ -626,18 +623,13 @@ impl<'a> Listener<'a> {
                     }
                     Ending::None => {
                         let heard = draft.text(&text);
-                        // "Send it now" is neither part of the message nor of what to do.
-                        let message = judge.and_then(|j| j.strip(&heard));
-                        let is_ended = message.is_some();
-                        let said = message.unwrap_or(&heard).to_owned();
                         // Runs while Jev looks for a request, since most are messages.
                         // Its answer is dropped if this is a request.
                         let window = started_in.as_ref();
-                        check =
-                            start_check(heard.clone(), said.clone(), window, quiet_since, is_ended);
+                        check = start_check(heard.clone(), window, quiet_since);
                         if draft.clips.is_empty() || is_broken_off {
                             let started = Instant::now();
-                            let outcome = self.carry_out(window, &said).await;
+                            let outcome = self.carry_out(window, &heard).await;
                             is_broken_off = outcome == Outcome::Unfinished;
                             match outcome {
                                 Outcome::Message | Outcome::Missing | Outcome::Unfinished => {}
@@ -668,26 +660,18 @@ impl<'a> Listener<'a> {
                                     draft.add(clip(rest), MAX_DRAFT_SECONDS);
                                     let said = draft.text("");
                                     let window = started_in.as_ref();
-                                    check = start_check(
-                                        said.clone(),
-                                        said,
-                                        window,
-                                        Instant::now(),
-                                        false,
-                                    );
+                                    check = start_check(said, window, Instant::now());
                                     show(waiting.clone(), false, draft.text(""));
                                     continue;
                                 }
                             }
                         }
-                        draft.add(clip(text.clone()), MAX_DRAFT_SECONDS);
-                        if !is_ended {
-                            show(waiting.clone(), false, draft.text(""));
-                        } else if check.is_none() {
-                            return Ok(self.finished(&said, None, draft));
-                        } else {
-                            show("Sending…".into(), false, said);
+                        draft.add(clip(text), MAX_DRAFT_SECONDS);
+                        let ended = phrases::strip_stop(&heard, config).filter(|_| !reads);
+                        if let Some(message) = ended.filter(|m| !m.is_empty()) {
+                            return Ok(self.finished(message, None, draft));
                         }
+                        show(waiting.clone(), false, draft.text(""));
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
@@ -704,7 +688,7 @@ impl<'a> Listener<'a> {
                 }
                 if check.is_due() {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
-                    return Ok(self.finished(&check.said, check.exact(), draft));
+                    return Ok(self.finished(check.said(), check.exact(), draft));
                 }
             }
             tokio::time::sleep(POLL).await;

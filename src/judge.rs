@@ -1,7 +1,6 @@
-//! A small model on this Mac. It says whether the speaker's last words mean "that
-//! was all, send it", and answers the router's questions.
+//! A small model on this Mac that answers the router's questions, only with
+//! `on_this_mac` in the settings file.
 
-use crate::request;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -11,24 +10,13 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const SCRIPT: &str = include_str!("judge.py");
 /// A check takes about 40 ms. After this long, Rino goes on listening.
 const PATIENCE: Duration = Duration::from_millis(400);
-/// The mean probability from which Rino sends.
-const SEND_FROM: f64 = 0.62;
-/// Closing remarks are short. A longer sentence more likely quotes one.
-const MAX_WORDS: usize = 6;
 const MAX_ANSWER_WORDS: usize = 4;
-/// How many sentences before the last one the model sees.
-const CONTEXT: usize = 5;
-
-fn is_remark(score: f64, last: &str) -> bool {
-    score >= SEND_FROM && last.split_whitespace().count() <= MAX_WORDS
-}
-
 pub struct Judge {
     requests: Sender<String>,
     replies: Receiver<Value>,
@@ -58,47 +46,6 @@ impl Judge {
             asked: Cell::new(0),
             answered: Cell::new(0),
         })
-    }
-
-    /// The text before the remark that the message is finished, if it ends with
-    /// one. "Okay, that's it from me. Thanks, go for it." is two.
-    pub fn strip<'a>(&self, text: &'a str) -> Option<&'a str> {
-        let mut rest = before_remark(text).filter(|_| self.is_finished(text))?;
-        while let Some(shorter) = Some(rest)
-            .filter(|t| self.is_finished(t))
-            .and_then(before_remark)
-        {
-            rest = shorter;
-        }
-        Some(rest)
-    }
-
-    fn is_finished(&self, text: &str) -> bool {
-        let Some((all, last)) = last_sentences(text) else {
-            return false;
-        };
-        let started = Instant::now();
-        // The first two know better what is part of the message, the third which
-        // wordings and mishearings are remarks.
-        let questions = json!({"a": ending_in_context(), "b": ending_or_talk()});
-        let Some(answers) = self.ask(&json!({"dictation": all}), &questions, PATIENCE) else {
-            return false;
-        };
-        let send = |q: &str| answers[q]["probabilities"]["send"].as_f64().unwrap_or(0.0);
-        let in_context = send("a") + send("b");
-        // Not even a certain third answer could change this.
-        let is_hopeless = in_context + 1.0 < 3.0 * SEND_FROM;
-        let alone = if is_hopeless {
-            0.0
-        } else {
-            self.probability(&json!({"last_words": last}), &ending_alone(), "send")
-                .unwrap_or(0.0)
-        };
-        let score = (in_context + alone) / 3.0;
-        let is_finished = is_remark(score, last);
-        let elapsed = started.elapsed().as_millis();
-        tracing::info!("finished? {is_finished}, {score:.2} in {elapsed} ms");
-        is_finished
     }
 
     /// Which of the numbered `choices` the speaker picks by saying `said`.
@@ -136,13 +83,6 @@ impl Judge {
         let is_sure = answers["q"]["probabilities"][choice].as_f64()? >= 0.4;
         let number: usize = choice.strip_prefix('n')?.parse().ok()?;
         (is_sure && number <= choices.len()).then(|| number - 1)
-    }
-
-    /// How likely `option` is the answer to `question`. `None` if the model is
-    /// starting, busy or gone.
-    fn probability(&self, state: &Value, question: &Value, option: &str) -> Option<f64> {
-        let answers = self.ask(state, &json!({"q": question}), PATIENCE)?;
-        answers["q"]["probabilities"][option].as_f64()
     }
 
     /// The model's answers to `questions` about `state`.
@@ -204,152 +144,13 @@ fn serve(
     result
 }
 
-fn ending_in_context() -> Value {
-    json!({
-        "type": "choice",
-        "instructions": "Someone dictates a message to an assistant by voice. Words may be \
-                         misheard. Do the last words tell the dictation app that the message is \
-                         finished and should be sent now, or are they part of the message itself?",
-        "criteria": {
-            "send": "The last words are a closing remark: the speaker says they are done, or \
-                     asks to send the message now, \
-                     such as 'send it', possibly misheard, such as 'yeh dan' for \
-                     'yeah done'.",
-            "keep": "The last words belong to the message, or the speaker has not finished.",
-        },
-    })
-}
-
-fn ending_or_talk() -> Value {
-    json!({
-        "type": "choice",
-        "instructions": "Someone dictates a message to an assistant by voice. Does the speaker \
-                         use the last words to end the dictation, or do the last words say \
-                         something in the message?",
-        "criteria": {
-            "send": "Used to end the dictation: the last words stand alone and only say that the \
-                     speaker is done or that the message should be sent, such as 'yeah done', \
-                     'send it', 'send it now', 'send the \
-                     prompt', 'the prompt is completed', 'ab bhej do', or misheard, 'yeh \
-                     dan'.",
-            "keep": "Say something: a request, a question, a fact, an unfinished thought, or \
-                     words about such phrases, such as 'whenever I use the stop phrase', 'when I \
-                     say yeah done', 'it did not send when I \
-                     asked', 'is it done?', 'send \
-                     it to Dana'.",
-        },
-    })
-}
-
-fn ending_alone() -> Value {
-    json!({
-        "type": "choice",
-        "instructions": "Someone dictates a message to an assistant by voice. Are the last words \
-                         a closing remark to the dictation app, or part of the message?",
-        "criteria": {
-            "send": "A closing remark, in English or Hindi: 'yeah done', 'yes, it's done', 'send \
-                     it now', 'the prompt is completed', 'end of prompt', 'I have completed the \
-                     prompt', 'that's all', 'go ahead and submit', 'ab bhej do', 'ho gaya'. It \
-                     may be misheard: 'yeh dan', 'yes, one', 'sell it now', 'send the pront'.",
-            "keep": "Part of the message: a request, question or fact, even if it mentions \
-                     sending or being done, such as 'don't send it', 'is it done?', 'once you are \
-                     done, commit it', 'send it to Dana', or words about such phrases, such \
-                     as 'whenever I use the stop phrase', 'when I say yeah done', 'phrases like \
-                     send it now', or thinking aloud, such as 'let me think'.",
-        },
-    })
-}
-
-/// `text` without its last sentence. If that opens with more than an "okay,", as
-/// in "make it blue, that should do it", only the part after the comma goes.
-fn before_remark(text: &str) -> Option<&str> {
-    let body = text.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let start = body.rfind(is_end).map_or(0, |i| {
-        i + body[i..].chars().next().map_or(0, char::len_utf8)
-    });
-    // In "update the tests, yeah, done" the "yeah" is part of the remark.
-    let cut = body[start..]
-        .rmatch_indices(',')
-        .map(|(i, _)| start + i)
-        .find(|&i| {
-            let before = &body[start..i];
-            !request::is_filler(before.rsplit(',').next().unwrap_or(before))
-        })
-        .unwrap_or(start);
-    let rest = text[..cut].trim_end();
-    (!rest.is_empty()).then_some(rest)
-}
-
-fn is_end(c: char) -> bool {
-    matches!(c, '.' | '!' | '?' | '…' | '।')
-}
-
-/// The last sentence, with a few before it and alone. Without an earlier one there
-/// is nothing to send.
-fn last_sentences(text: &str) -> Option<(String, &str)> {
-    let sentences: Vec<&str> = text
-        .split_inclusive(is_end)
-        .map(str::trim)
-        .filter(|s| s.contains(char::is_alphanumeric))
-        .collect();
-    let [.., _, last] = sentences.as_slice() else {
-        return None;
-    };
-    let first = sentences.len().saturating_sub(CONTEXT + 1);
-    Some((sentences[first..].join(" "), last))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_remark_must_follow_something_to_send() {
-        assert_eq!(
-            last_sentences("Fix the bug. Is it done?"),
-            Some(("Fix the bug. Is it done?".into(), "Is it done?"))
-        );
-        let (seen, _) = last_sentences("0. 1. 2. 3. 4. 5. 6.").unwrap();
-        assert_eq!(seen, "1. 2. 3. 4. 5. 6.");
-        for text in ["", "Okay, that should do it."] {
-            assert_eq!(last_sentences(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_long_sentence_is_never_a_remark() {
-        assert!(is_remark(0.9, "Send it now."));
-        assert!(!is_remark(0.6, "Send it now."));
-        assert!(!is_remark(
-            0.9,
-            "You can send it now once the tests are green."
-        ));
-    }
-
-    #[test]
-    fn only_the_remark_is_cut() {
-        for (text, rest) in [
-            ("Fix the bug. Okay, that should do it.", "Fix the bug."),
-            ("Fix the bug. That's it from me", "Fix the bug."),
-            (
-                "Open it. Make it blue, that should do it.",
-                "Open it. Make it blue",
-            ),
-            ("Is it ok? Go for it…", "Is it ok?"),
-            (
-                "Open it. Then update the tests, yeah, done.",
-                "Open it. Then update the tests",
-            ),
-            ("Open it. Okay, yeah, done.", "Open it."),
-        ] {
-            assert_eq!(before_remark(text), Some(rest), "{text}");
-        }
-        assert_eq!(before_remark("Go for it."), None);
-    }
-
-    #[test]
     #[ignore = "needs the model"]
-    fn model_recognises_closing_remarks() {
+    fn model_picks_a_window() {
         let judge = Judge::start(&crate::config::data_dir().unwrap().join("jev-style")).unwrap();
         thread::sleep(Duration::from_secs(4));
         let windows = ["Visual Studio Code", "OpenCode", "Notes"].map(String::from);
@@ -359,17 +160,6 @@ mod tests {
             ("Let me think.", None),
         ] {
             assert_eq!(judge.picked(said, &windows), picked, "{said}");
-        }
-        let sent = |text| judge.strip(text);
-        assert_eq!(
-            sent("Fix the parser bug. The prompt is completed."),
-            Some("Fix the parser bug.")
-        );
-        for text in [
-            "Fix the parser bug. Then update the callers.",
-            "When I say mute, it should mute itself. And whenever I use stock phrases.",
-        ] {
-            assert_eq!(sent(text), None, "{text}");
         }
     }
 }

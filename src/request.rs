@@ -49,11 +49,6 @@ fn words(part: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `text` is only words such as "okay" and "yes please".
-pub fn is_filler(text: &str) -> bool {
-    words(text).iter().all(|w| FILLERS.contains(&w.as_str()))
-}
-
 /// The text before the closing remark, if it ends with one.
 pub fn strip(text: &str) -> Option<&str> {
     strip_sentences(text).or_else(|| strip_run_on(text))

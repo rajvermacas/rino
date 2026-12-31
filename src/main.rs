@@ -187,9 +187,14 @@ fn main() -> Result<()> {
                 let names: Vec<_> = apps.into_iter().map(|a| a.name).collect();
                 targets.extend(router::app_choices(&names));
             }
-            let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
-            // It takes a moment to load.
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            let judge = if config.jev.on_this_mac {
+                let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
+                // It takes a moment to load.
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                judge
+            } else {
+                None
+            };
             let decision = runtime.block_on(router::decide(
                 &config,
                 judge.as_ref(),

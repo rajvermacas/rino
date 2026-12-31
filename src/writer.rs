@@ -33,12 +33,13 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
 const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". "..." marks a trailing voice.
-Answer only with JSON: {"state": "cut" | "open" | "done", "leave_out": [...], "box": number | null, "text": string | null}
+Answer only with JSON: {"state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null}
 
 state:
 "cut" - the last words are broken off, or they say that more is coming: "let me think", "there are two things", "and also".
 "open" - whole sentences, but only background or remarks so far; what they want hasn't come.
 "done" - it holds a request, a question or an answer, and the last sentence is whole. More could always follow; that doesn't matter.
+"send" - they end by telling you, not the reader of the message, to send it now or that this was all: "send it now", "that's all", "bhej do". Not when it only says where to send it, asks for something to be sent, or quotes such words.
 
 leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, "let me think", and closing words to you such as "send it now" or "that's all". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
 
@@ -55,7 +56,7 @@ With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix
 "I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
 "Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
 "Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null,"text":null}
-"make the title blue send it now" -> {"state":"done","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
+"make the title blue send it now" -> {"state":"send","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
 "The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
 "Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
 "My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3,"text":"Why does the build fail?"}
@@ -73,6 +74,8 @@ pub enum State {
     /// Whole sentences, but maybe not what the speaker is getting at.
     Open,
     Done,
+    /// They said to send it now.
+    Send,
 }
 
 /// What a message looks like at a pause.
@@ -90,11 +93,24 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// Whether some of the words in `said` were for Rino, maybe where to type.
-    pub fn has_instruction(&self, said: &str) -> bool {
-        let said = said.to_ascii_lowercase();
-        let mut parts = self.leave_out.iter().map(|p| p.trim().to_ascii_lowercase());
-        parts.any(|p| !p.is_empty() && said.contains(&p))
+    /// Whether some of the words were for Rino, maybe where to type. Closing words
+    /// don't count.
+    pub fn has_instruction(&self) -> bool {
+        let parts = self.leave_out.iter().filter(|p| !p.trim().is_empty());
+        parts.count() > usize::from(self.state == State::Send)
+    }
+
+    /// `said` without the closing words at its end.
+    pub fn without_closing<'a>(&self, said: &'a str) -> &'a str {
+        let last = self.leave_out.last().filter(|_| self.state == State::Send);
+        let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
+        let closing = last.map(|p| p.trim_matches(is_edge).to_ascii_lowercase());
+        let at = closing.filter(|c| !c.is_empty()).and_then(|closing| {
+            let start = said.to_ascii_lowercase().rfind(&closing)?;
+            let after = &said[start + closing.len()..];
+            (!after.contains(char::is_alphanumeric)).then_some(start)
+        });
+        at.map_or(said, |start| said[..start].trim_end())
     }
 
     /// What to type for `said`: the tidied text, or the speaker's own words if there is
@@ -358,6 +374,23 @@ mod tests {
             reading_of(only_for_rino).unwrap().message("Use the chat."),
             ""
         );
+    }
+
+    #[test]
+    fn closing_words_are_cut_off_and_are_no_instruction() {
+        let read = |state: &str, leave_out: &[&str]| {
+            let reply = json!({"state": state, "leave_out": leave_out, "box": null});
+            reading_of(&reply.to_string()).unwrap()
+        };
+        let ended = read("send", &["send it now"]);
+        assert_eq!(ended.without_closing("Fix it. Send it now."), "Fix it.");
+        assert_eq!(
+            ended.without_closing("Send it now is wrong"),
+            "Send it now is wrong"
+        );
+        assert!(!ended.has_instruction());
+        assert!(read("send", &["In the chat,", "send it now"]).has_instruction());
+        assert!(read("done", &["In the chat,"]).has_instruction());
     }
 
     #[test]

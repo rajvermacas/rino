@@ -143,9 +143,12 @@ impl App {
     pub fn new(config: Config) -> Result<Self> {
         let hex = Hex::new(config.hex.clone())?;
         let tiny = Tiny::for_config(&config)?;
+        // Only the router uses it, and only if the settings ask for it.
         let judge = match tiny {
-            Some(_) => Judge::start(&config::data_dir()?.join("jev-style")),
-            None => None,
+            Some(_) if config.jev.on_this_mac => {
+                Judge::start(&config::data_dir()?.join("jev-style"))
+            }
+            _ => None,
         };
         Ok(Self {
             config,
@@ -212,13 +215,7 @@ impl App {
                 };
                 Ok(
                     match listener
-                        .wait_for_message(
-                            tiny,
-                            self.judge.as_ref(),
-                            &mut unsent,
-                            &mut started_in,
-                            audio,
-                        )
+                        .wait_for_message(tiny, &mut unsent, &mut started_in, audio)
                         .await?
                     {
                         wake::Message::Finished { wake, draft } => {

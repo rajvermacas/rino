@@ -15,20 +15,15 @@ A small pill stays at the bottom right, over every app; drag it anywhere. Its **
 Rino's microphone off until you press **Unmute**. Text not yet sent
 stays.
 
-Any other closing remark works too, such as "that's everything from my side". A small
-model on this Mac judges the last sentence. If it takes it for a closing remark, Rino
-cuts it off and sends the rest. If it isn't sure, or you didn't pause before the
-remark, Rino asks: say "yes" or "no", or keep talking to go on. The model is not in the package, and without it only
-**Send** ends a message. Rino looks in
-`~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
-`jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
-(only `8bit` is needed). It uses about 1 GB of memory.
+Any other closing remark works too, such as "that's everything from my side" or "bhej do".
+The LLM that reads your message notices it and leaves it out. If the LLM can't be
+reached, Rino still knows the common ones.
 
 Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
 the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
 the app if needed and types only the message. Jev on OpenRouter decides whether the
-first thing you say is such a command. It gets everything of up to four words, and
-longer sentences only if the model on this Mac takes them for a possible command.
+first thing you say is such a command. It gets the first words of
+each message.
 
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
@@ -61,7 +56,10 @@ choices and types nothing. They stay up until you pick one or cancel.
 Copy `config.example.toml` to `~/Library/Application Support/rino/config.toml`.
 It lists every setting and its default, including other start phrases.
 
-Routing uses Jev on OpenRouter. `scripts/start.sh --local` runs a Jev-style model
+Routing uses Jev on OpenRouter. The model for `on_this_mac` is not in the package: Rino looks in
+`~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
+`jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
+(only `8bit` is needed). `scripts/start.sh --local` runs a Jev-style model
 on this Mac instead: private and about 0.5 s faster, but less accurate.
 
 ## Commands
