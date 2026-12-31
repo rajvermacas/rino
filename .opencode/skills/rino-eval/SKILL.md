@@ -12,12 +12,12 @@ prompt in `src/writer.rs` (`cut`/Incomplete, `open`/Maybe more,
 Run commands from the Rino repository root (`rino/`).
 Script: `scripts/rino_eval.py` (stdlib Python only).
 Data lives in the repository under `eval/` (the transcripts come from
-personal logs, so review before committing them):
+personal logs, so they stay on this Mac):
 
 ```
 suites/*.jsonl      benchmark cases {text, state, ...}
 candidates.jsonl    mined from logs, unlabeled
-gold.jsonl          Claude-labeled + tune/holdout split
+gold.jsonl          labeled
 ```
 
 Claude Code CLI defaults: `--model opus` (resolves to Claude Opus 5.6 on this
@@ -33,7 +33,8 @@ calls. `--dry-run` prints the prompt without calling Claude.
 python3 scripts/rino_eval.py collect
 ```
 
-Parses `~/Library/Logs/Rino.previous.log` and `Rino.log`. One case per pause:
+Parses `~/Library/Logs/Rino.older.log`, `Rino.previous.log` and `Rino.log`, and adds
+what is new to `candidates.jsonl`. One case per pause:
 full transcript so far, timestamp, what Rino predicted, and what happened
 after (speaker continued / auto-sent / clicked Send / cleared). Deduplicated
 by transcript text.
@@ -48,8 +49,9 @@ python3 scripts/rino_eval.py label --limit 20         # small batch first
 
 Claude labels each case `cut|open|done|send` from the text (+ context of what
 happened next; Rino's prediction is hidden to avoid anchoring), returning
-state/confidence/reason. Records are marked `labeler: claude:opus/low` and
-split deterministically into `tune` / `holdout` (default 30% holdout). Only
+state/confidence/reason. A case where the speaker clicked Send is `done` without
+asking Claude (`labeler: speaker`). `sent_early` marks a message that went off by itself
+although the speaker carried on with the same thought within 8 seconds. Only
 label missing ids; rerunning is incremental.
 
 Before relying on labels: spot-check disagreements or low-confidence items —
@@ -65,7 +67,8 @@ python3 scripts/rino_eval.py run --rounds 3
 Reads `READ` from `src/writer.rs` and calls the OpenCode endpoint with
 `muse-ember-1.1` at `minimal` (same prompt, schema and settings as Rino).
 Prints per-suite accuracy, median/p95 latency, misses and confusion matrix.
-Reads all `suites/*.jsonl` by default; `--suite FILE` repeats; `--limit N`
+Reads `suites/*.jsonl` and the older 70% of `gold.jsonl` by default. The newest 30% are
+only for `compare`: don't look at them while tuning. `--suite FILE` repeats; `--limit N`
 for a smoke test; `--require-perfect` exits non-zero on any miss; `--json-out
 FILE` saves results.
 
@@ -94,7 +97,17 @@ The raw string must not contain the sequence `"#`. No schema or logic changes.
 PATH="$HOME/.cargo/bin:$PATH" cargo test --quiet
 ```
 
-### 6. Verify the edited file, then Claude review
+### 6. Compare with the old prompt
+
+```sh
+python3 scripts/rino_eval.py compare            # src/writer.rs against main
+python3 scripts/rino_eval.py compare --block /tmp/candidate.txt
+```
+
+Take the new prompt only if this says so: it must clearly win on the newest cases (at
+least 50 of them) and be worse nowhere. Otherwise keep the old one.
+
+### 7. Verify the edited file, then Claude review
 
 ```sh
 python3 scripts/rino_eval.py run --rounds 3 --require-perfect
@@ -109,10 +122,9 @@ files. **Do not git commit** unless the user explicitly asks.
 
 ## Guardrails
 
-- Cases and labeled data are kept in the repository under `eval/`;
-  transcripts are read from local logs. Review transcripts before committing
-  (no git commit unless the user explicitly asks).
-- Keep a frozen holdout; repeat each config ≥3 rounds.
+- Cases from logs (`candidates.jsonl`, `gold.jsonl`, `suites/log_*.jsonl`) stay on this
+  Mac: Git ignores them, and the repository is public. Only made-up cases are committed.
+- Never tune on the newest cases; repeat each config ≥3 rounds.
 - Only change the `READ` prompt's state examples/rules for state work.
 - If `claude` CLI fails, fix parsing/quoting rather than writing unlabeled
   cases into `gold.jsonl`.

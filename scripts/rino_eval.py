@@ -3,15 +3,16 @@
 
 Subcommands:
   collect  Turn Rino logs into candidate pause cases (text + behavior after).
-  label    Ask Claude Code CLI to label cases cut/open/done/send, then split
-           them into tune/holdout and save a golden JSONL dataset.
+  label    Ask Claude Code CLI to label cases cut/open/done/send. A click on Send
+           labels its case without Claude.
   run      Evaluate a READ prompt against labeled suites using the OpenCode
            endpoint, reporting accuracy, confusion matrix and latency.
+  compare  Test a new prompt against the old one, on the newest cases too.
   review   Ask Claude Code CLI to review an uncommitted src/writer.rs change.
 
 Data (candidates, golden labels, suites) lives in the repository under
 rino/eval/ (suites/, candidates.jsonl, gold.jsonl). The transcripts come from
-your personal dictation logs, so review before committing them.
+your personal dictation logs, so those stay on this Mac.
 
 Claude Code CLI is used with Opus at low effort by default:
   claude -p ... --model opus --effort low
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import hashlib
 import json
 import os
@@ -38,11 +40,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "eval"
 LOG_FILES = [
+    Path.home() / "Library/Logs/Rino.older.log",
     Path.home() / "Library/Logs/Rino.previous.log",
     Path.home() / "Library/Logs/Rino.log",
 ]
 LLM_URL = "https://opencode.ai/inference/go/v1/chat/completions"
 STATES = ("cut", "open", "done", "send")
+CLICKED = "user clicked Send"
+# The newest part of the labelled cases, never to be tuned on.
+HOLDOUT = 0.3
 DEFAULT_MODEL = "muse-ember-1.1"
 DEFAULT_EFFORT = "minimal"
 DEFAULT_CLAUDE_MODEL = "opus"
@@ -85,11 +91,13 @@ def api_key() -> str:
 
 
 def read_prompt_from_writer(path: Path | None = None) -> str:
-    p = path or ROOT / "src" / "writer.rs"
-    src = p.read_text()
-    m = re.search(r'const READ: &str = r#"(.*?)"#;', src, re.S)
+    return prompt_in((path or ROOT / "src" / "writer.rs").read_text())
+
+
+def prompt_in(source: str) -> str:
+    m = re.search(r'const READ: &str = r#"(.*?)"#;', source, re.S)
     if not m:
-        raise SystemExit(f"could not find READ prompt in {p}")
+        raise SystemExit("could not find the READ prompt")
     return m.group(1)
 
 
@@ -117,6 +125,9 @@ def extract_json_value(text: str):
 # collect
 # --------------------------------------------------------------------------
 
+# Speech this soon after a message was sent may be the rest of it.
+SOON_S = 8.0
+
 LINE_RE = re.compile(r"(\S+)\s+INFO (rino::wake|rino::run): (.*)")
 HEARD_RE = re.compile(r'heard (?:English|Hindi) "(.*)"$')
 READING_STATE_RE = re.compile(r"Reading \{.*state: (\w+).*\} after")
@@ -129,17 +140,22 @@ def parse_logs(log_paths: list[Path]):
     for p in log_paths:
         if not p.exists():
             continue
+        began = None
         for raw in p.read_text(errors="replace").splitlines():
             m = LINE_RE.match(raw.strip())
             if not m:
                 continue
             ts, mod, msg = m.groups()
             if mod == "rino::wake":
+                if msg.startswith("speech began"):
+                    began = ts
+                    continue
                 hm = HEARD_RE.match(msg)
                 if hm:
                     text = hm.group(1)
                     if text.strip():
-                        events.append(("heard", text.strip(), ts, p.name))
+                        events.append(("heard", text.strip(), began or ts, p.name))
+                    began = None
                     continue
                 rm = READING_STATE_RE.match(msg)
                 if rm:
@@ -166,6 +182,43 @@ def parse_logs(log_paths: list[Path]):
     return sessions
 
 
+def seconds_between(a: str, b: str) -> float:
+    at = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+    return (at(b) - at(a)).total_seconds()
+
+
+def message_soon_after(sessions: list[list], sent: str) -> dict | None:
+    """What the speaker said right after a message went off by itself."""
+    for events in sessions:
+        heard = [(data, ts) for kind, data, ts, _ in events if kind == "heard"]
+        if heard:
+            gap = seconds_between(sent, heard[0][1])
+            text = " ".join(data for data, _ in heard)
+            return {"after_s": round(gap, 1), "text": text} if 0 <= gap <= SOON_S else None
+    return None
+
+
+def merge_cases(old: list[dict], new: list[dict]) -> list[dict]:
+    """Keeps the old cases: the logs they came from may be gone."""
+    key = lambda c: (c.get("time"), c["text"])
+    known = {key(c) for c in old}
+    return sorted(old + [c for c in new if key(c) not in known], key=lambda c: c["time"])
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+
+
+def write_jsonl(path: Path, rows: list[dict]):
+    """Replaces the file at once, so a stop in between loses nothing."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_suffix(".new")
+    new.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    new.replace(path)
+
+
 def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]:
     sessions = parse_logs(log_paths)
     out = []
@@ -186,6 +239,7 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
             seen.add(text)
             # What happened after this reading?
             after = ""
+            next_message = None
             next_heard = ""
             for j in range(i + 1, len(events)):
                 k2, d2, _, _ = events[j]
@@ -194,14 +248,17 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
                     after = f'speaker went on to say: "{d2}"'
                     break
                 if k2 == "sent":
-                    after = "auto-sent after silence" if d2 == "auto" else "user clicked Send"
+                    after = "auto-sent after silence" if d2 == "auto" else CLICKED
+                    if d2 == "auto":
+                        next_message = message_soon_after(sessions[session_no + 1 :], events[j][2])
                     break
                 if k2 == "cleared":
                     after = "user clicked Clear"
                     break
             if not after:
                 after = "session ended with no further speech logged"
-            cid = hashlib.sha1(f"{source}:{ts}:{text}:{data}".encode()).hexdigest()[:12]
+            # A log changes its name, so that is no part of the id.
+            cid = hashlib.sha1(f"{ts}:{text}:{data}".encode()).hexdigest()[:12]
             out.append(
                 {
                     "id": cid,
@@ -212,6 +269,7 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
                     "rino_predicted": data,
                     "after": after,
                     "next_heard": next_heard,
+                    "next_message": next_message,
                 }
             )
     return out
@@ -221,11 +279,10 @@ def cmd_collect(args):
     logs = [Path(p).expanduser() for p in args.logs] if args.logs else LOG_FILES
     cands = collect_candidates(logs, dedupe=not args.keep_duplicates)
     out = Path(args.out).expanduser() if args.out else data_dir() / "candidates.jsonl"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w") as f:
-        for c in cands:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    print(f"wrote {len(cands)} candidate cases from {len(logs)} log file(s) to {out}")
+    old = read_jsonl(out)
+    cands = merge_cases(old, cands)
+    write_jsonl(out, cands)
+    print(f"{len(cands)} candidate cases in {out}, {len(cands) - len(old)} of them new")
     by_state = {}
     for c in cands:
         by_state[c["rino_predicted"]] = by_state.get(c["rino_predicted"], 0) + 1
@@ -281,9 +338,21 @@ def claude_prompt(prompt: str, model: str, effort: str, timeout: int = 300) -> t
     return result, meta
 
 
+def label_by_click(case: dict) -> dict | None:
+    """A click on Send says that the message was finished, whatever Rino thought."""
+    if case.get("after") != CLICKED or case.get("rino_predicted") == "Send":
+        return None
+    return {"state": "done", "confidence": 1.0, "reason": "the speaker clicked Send"}
+
+
 def build_label_prompt(batch: list[dict]) -> str:
     cases = [
-        {"id": c["id"], "text": c["text"], "after_this_pause": c.get("after", "")}
+        {
+            "id": c["id"],
+            "text": c["text"],
+            "after_this_pause": c.get("after", ""),
+            "next_message": c.get("next_message"),
+        }
         for c in batch
     ]
     return f"""You label transcripts from Rino, a voice dictation app. Rino decides at each pause whether the speaker is finished, so it can show Complete, Maybe more or Incomplete.
@@ -295,12 +364,13 @@ Important:
 - Judge by the meaning of the last sentence as the speaker intended it. Earlier rambling, repetitions, self-corrections and broken earlier sentences do not make a message unfinished.
 - "after_this_pause" says what happened next in the app (the speaker went on to say something, or it auto-sent after silence). Use it only as context: speakers also pause after a complete sentence and then resume. Decide mainly from the text.
 - Be strict: "cut" only when the last words clearly need words to follow (dangling article/preposition/conjunction/ordinal/verb/announcement), or when the speaker says they are still thinking or to wait. "open" only when the last sentence is whole but clearly announces something not said yet (including an announced list not finished). Otherwise "done". "send" only when they tell Rino to send this message or say they are finished.
+- "next_message", if it is there, is what they said within seconds after this one had gone off by itself. "sent_early" is true only if it carries on the same thought, so the two belonged in one message. A new request, an answer or a reaction to what came back is false. This must not change "state", which is about the text alone.
 
 Cases:
 {json.dumps(cases, ensure_ascii=False, indent=1)}
 
 Return ONLY a JSON array, one object per case in the same order:
-[{{"id": "...", "state": "cut|open|done|send", "confidence": 0.0, "reason": "short"}}]"""
+[{{"id": "...", "state": "cut|open|done|send", "confidence": 0.0, "sent_early": false, "reason": "short"}}]"""
 
 
 def label_batch(batch: list[dict], model: str, effort: str) -> tuple[dict, dict]:
@@ -328,13 +398,19 @@ def label_batch(batch: list[dict], model: str, effort: str) -> tuple[dict, dict]
             "state": state,
             "confidence": item.get("confidence"),
             "reason": item.get("reason", ""),
+            "sent_early": bool(c.get("next_message")) and item.get("sent_early") is True,
         }
     return labels, meta
 
 
-def stable_split(cid: str, holdout: float) -> str:
-    n = int(hashlib.sha1(cid.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
-    return "holdout" if n < holdout else "tune"
+def split_by_time(cases: list[dict], holdout: float = HOLDOUT) -> tuple[list[dict], list[dict]]:
+    """The older cases to tune on, and the newest to check with. A message that grew
+    from pause to pause stays in one part."""
+    cases = sorted(cases, key=lambda c: c["time"])
+    at = round(len(cases) * (1 - holdout))
+    while 0 < at < len(cases) and cases[at]["text"].startswith(cases[at - 1]["text"]):
+        at += 1
+    return cases[:at], cases[at:]
 
 
 def cmd_label(args):
@@ -342,28 +418,27 @@ def cmd_label(args):
     out = Path(args.out).expanduser() if args.out else data_dir() / "gold.jsonl"
     if not inp.exists():
         raise SystemExit(f"no candidates file at {inp}; run collect first")
-    cands = [json.loads(l) for l in inp.read_text().splitlines() if l.strip()]
-    existing = []
-    if out.exists() and args.only_missing:
-        existing = [json.loads(l) for l in out.read_text().splitlines() if l.strip()]
-    have = {c["id"] for c in existing}
-    todo = [c for c in cands if c["id"] not in have]
+    cands = read_jsonl(inp)
+    existing = read_jsonl(out) if args.only_missing else []
+    have = {(c.get("time"), c["text"]) for c in existing}
+    todo = [c for c in cands if (c.get("time"), c["text"]) not in have]
     if args.limit:
         todo = todo[: args.limit]
     if not todo:
         print("nothing new to label")
         return
     if args.dry_run:
-        print(build_label_prompt(todo[: args.batch_size]))
+        print(build_label_prompt([c for c in todo if not label_by_click(c)][: args.batch_size]))
         print(f"\n[dry run] {len(todo)} case(s), {args.model}/{args.effort}")
         return
     # Annotate all cases; Claude gets them in batches (fewer CLI calls = less cost).
-    labels = {}
+    labels = {c["id"]: label for c in todo if (label := label_by_click(c))}
+    clicked = set(labels)
+    unclear = [c for c in todo if c["id"] not in clicked]
     total_cost = 0.0
-    waited = 0.0
-    for start in range(0, len(todo), args.batch_size):
-        batch = todo[start : start + args.batch_size]
-        print(f"labeling {start + 1}-{start + len(batch)} of {len(todo)} ...", flush=True)
+    for start in range(0, len(unclear), args.batch_size):
+        batch = unclear[start : start + args.batch_size]
+        print(f"labeling {start + 1}-{start + len(batch)} of {len(unclear)} ...", flush=True)
         got, meta = label_batch(batch, args.model, args.effort)
         labels.update(got)
         if isinstance(meta.get("cost_usd"), (int, float)):
@@ -372,7 +447,6 @@ def cmd_label(args):
             f"  done ({len(got)} cases, cost {meta.get('cost_usd')})",
             flush=True,
         )
-    by_id = {c["id"]: c for c in cands}
     records = list(existing)
     done_ids = {r["id"] for r in records}
     for c in todo:
@@ -385,24 +459,21 @@ def cmd_label(args):
                 "state": lab["state"],
                 "label_confidence": lab["confidence"],
                 "label_reason": lab["reason"],
-                "labeler": f"claude:{args.model}/{args.effort}",
-                "split": stable_split(c["id"], args.holdout),
+                "sent_early": lab.get("sent_early", False),
+                "labeler": "speaker" if c["id"] in clicked else f"claude:{args.model}/{args.effort}",
             }
         )
         records.append(r)
         done_ids.add(c["id"])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w") as f:
-        for r in records:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    write_jsonl(out, records)
     counts = {}
     for r in records:
         counts[r["state"]] = counts.get(r["state"], 0) + 1
-    splits = {}
-    for r in records:
-        splits[r.get("split", "tune")] = splits.get(r.get("split", "tune"), 0) + 1
     print(f"wrote {len(records)} labeled cases to {out}")
-    print("states:", counts, "splits:", splits, f"claude cost this run: ${total_cost:.3f}")
+    held = sum(r.get("labeler") == "speaker" and r["rino_predicted"] != "Done" for r in records)
+    early = sum(bool(r.get("sent_early")) for r in records)
+    print(f"wrongly held back: {held}, sent too early: {early}")
+    print("states:", counts, f"claude cost this run: ${total_cost:.3f}")
 
 
 # --------------------------------------------------------------------------
@@ -517,12 +588,13 @@ def percentile(values: list[float], p: float) -> float:
 
 def default_suites() -> list[Path]:
     d = data_dir()
-    suites = sorted((d / "suites").glob("*.jsonl")) if (d / "suites").exists() else []
-    if suites:
-        return suites
+    # Cases from logs are in the gold file, so a suite of them would count twice.
+    suites = [p for p in sorted((d / "suites").glob("*.jsonl")) if not p.name.startswith("log_")]
     gold = d / "gold.jsonl"
     if gold.exists():
-        return [gold]
+        suites.append(gold)
+    if suites:
+        return suites
     raise SystemExit(f"no suites found under {d}; seed {d}/suites/*.jsonl or pass --suite")
 
 
@@ -539,8 +611,11 @@ def cmd_run(args):
     errors_total = 0
     for suite_path in suites:
         cases = load_suite(suite_path)
-        if args.split:
-            cases = [c for c in cases if c.get("split") == args.split]
+        if suite_path.stem == "gold":
+            tune, holdout = split_by_time(cases)
+            cases = holdout if args.split == "holdout" else tune
+        elif args.split == "holdout":
+            continue
         if args.limit:
             cases = cases[: args.limit]
         suite_name = suite_path.stem
@@ -566,7 +641,7 @@ def cmd_run(args):
                 conf[(want, got)] += 1
                 if got != want:
                     wrong.append((c, want, got, None))
-            correct = len(cases) - len(wrong) - errs
+            correct = len(cases) - len(wrong)
             failures_total += len(wrong) - errs
             errors_total += errs
             acc = 100.0 * correct / len(cases) if cases else 0.0
@@ -606,6 +681,89 @@ def cmd_run(args):
     if errors_total:
         raise SystemExit(1)
     if args.require_perfect and failures_total:
+        raise SystemExit(1)
+
+
+# --------------------------------------------------------------------------
+# compare a new prompt with the old one
+# --------------------------------------------------------------------------
+
+# Fewer new cases than this prove nothing, and a smaller difference is chance.
+ENOUGH_CASES = 50
+CLEAR_WIN = 2.0
+NOISE = 1.0
+
+
+def verdict(rows: list[dict]) -> tuple[bool, str]:
+    """Whether to take the new prompt. `rows` has the average of right answers per part."""
+    worse = [r["part"] for r in rows if r["new"] < r["old"] - NOISE]
+    if worse:
+        return False, f"keep the old prompt: worse on {', '.join(worse)}"
+    newest = next((r for r in rows if r["part"] == "newest"), None)
+    if not newest or newest["cases"] < ENOUGH_CASES:
+        count = newest["cases"] if newest else 0
+        return False, f"not proven: only {count} new cases, {ENOUGH_CASES} are needed"
+    if newest["new"] < newest["old"] + CLEAR_WIN:
+        return False, "keep the old prompt: no clear win on the newest cases"
+    return True, "take the new prompt: better on cases it has never seen"
+
+
+def cmd_compare(args):
+    old_source = subprocess.run(
+        ["git", "show", f"{args.base}:src/writer.rs"], cwd=ROOT, capture_output=True, text=True
+    )
+    if old_source.returncode != 0:
+        raise SystemExit(old_source.stderr.strip())
+    old = prompt_in(old_source.stdout)
+    new = Path(args.prompt).expanduser().read_text() if args.prompt else read_prompt_from_writer()
+    if args.block:
+        new += "\n" + Path(args.block).expanduser().read_text()
+    if old == new:
+        raise SystemExit("both prompts are the same")
+    parts = {}
+    for path in default_suites():
+        if path.stem == "gold":
+            tune, holdout = split_by_time(load_suite(path))
+            parts["older"], parts["newest"] = tune, holdout
+        else:
+            parts[path.stem] = load_suite(path)
+    # What was sent early looks finished in the text, so it counts by itself.
+    early = [c for name in ("older", "newest") for c in parts.get(name, []) if c.get("sent_early")]
+    parts = {k: [c for c in v if not c.get("sent_early")] for k, v in parts.items()}
+    jobs = [(name, v, c) for name, cases in parts.items() for c in cases for v in ("old", "new")]
+    jobs = (jobs + [("early", v, c) for c in early for v in ("old", "new")]) * args.rounds
+    prompts = {"old": old, "new": new}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
+        answers = list(
+            ex.map(lambda j: ask_open_code(prompts[j[1]], j[2]["text"], args.model, args.effort), jobs)
+        )
+    failed = sum(bool(err) for _, _, err in answers)
+    if failed:
+        raise SystemExit(f"{failed} of {len(jobs)} calls failed, so there is no fair result")
+
+    def right(name, version):
+        good = 0
+        for (part, v, case), (state, _, _) in zip(jobs, answers):
+            if (part, v) == (name, version):
+                # An early one is better held a little longer.
+                good += state in ("cut", "open") if part == "early" else state == case["state"]
+        return good / args.rounds
+
+    if early:
+        parts["early"] = early
+    rows = [
+        {"part": n, "cases": len(c), "old": right(n, "old"), "new": right(n, "new")}
+        for n, c in parts.items()
+    ]
+    print(f"{'part':16} {'cases':>5} {'old':>7} {'new':>7}")
+    for r in rows:
+        print(f"{r['part']:16} {r['cases']:5} {r['old']:7.1f} {r['new']:7.1f}")
+    for v in ("old", "new"):
+        times = [t for (_, w, _), (_, t, _) in zip(jobs, answers) if w == v]
+        print(f"median time {v}: {percentile(times, 0.5):.2f}s")
+    is_better, why = verdict(rows)
+    print(why)
+    if not is_better:
         raise SystemExit(1)
 
 
@@ -712,7 +870,6 @@ def main():
     l.add_argument("--effort", default=DEFAULT_CLAUDE_EFFORT)
     l.add_argument("--batch-size", type=int, default=25, help="cases per Claude CLI call")
     l.add_argument("--limit", type=int, help="label at most N new cases")
-    l.add_argument("--holdout", type=float, default=0.3)
     l.add_argument("--only-missing", action="store_true", default=True)
     l.add_argument("--no-only-missing", dest="only_missing", action="store_false")
     l.add_argument("--dry-run", action="store_true")
@@ -726,12 +883,22 @@ def main():
     r.add_argument("--effort", default=DEFAULT_EFFORT)
     r.add_argument("--rounds", type=int, default=1)
     r.add_argument("--workers", type=int, default=8)
-    r.add_argument("--split", choices=("tune", "holdout"), help="only run cases with this split")
+    r.add_argument("--split", choices=("tune", "holdout"), help="of the cases from logs: the older ones (default) or the newest")
     r.add_argument("--limit", type=int)
     r.add_argument("--show-confusion", action="store_true")
     r.add_argument("--json-out")
     r.add_argument("--require-perfect", action="store_true")
     r.set_defaults(fn=cmd_run)
+
+    m = sub.add_parser("compare", help="is a new prompt better than the old one, on new cases too?")
+    m.add_argument("--base", default="main", help="git revision with the old prompt (default main)")
+    m.add_argument("--prompt", help="new prompt file (default READ from src/writer.rs)")
+    m.add_argument("--block", help="add this text file to the new prompt")
+    m.add_argument("--model", default=DEFAULT_MODEL)
+    m.add_argument("--effort", default=DEFAULT_EFFORT)
+    m.add_argument("--rounds", type=int, default=3)
+    m.add_argument("--workers", type=int, default=8)
+    m.set_defaults(fn=cmd_compare)
 
     v = sub.add_parser("review", help="review uncommitted writer.rs change with Claude Code CLI")
     v.add_argument("--diff-file", help="use this diff instead of git diff HEAD -- src/writer.rs")
