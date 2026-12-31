@@ -270,6 +270,12 @@ pub fn focus() -> Option<Focus> {
 }
 
 impl Focus {
+    /// For the log.
+    pub fn describe(&self) -> String {
+        let title = self.window.text("AXTitle").unwrap_or_default();
+        format!("{} “{title}”", self.app.name)
+    }
+
     pub fn is_in(&self, window: &Element) -> bool {
         self.window == *window
     }

@@ -387,9 +387,11 @@ impl Jev<'_> {
                                      can also open apps. Is this sentence a command to open an \
                                      app, or text to type?",
                     "criteria": {
-                        "open": "A command that only asks to open or go to one app now, however \
-                                 the app's name is spelled: 'open Safari', 'navigate to Chrome', \
-                                 'go to text edit', 'take me to Notes', 'Brave kholo'.",
+                        "open": "A command that only asks to open, show or go to one app now, \
+                                 however the app's name is spelled, also when the name itself \
+                                 holds a word like 'open' or 'code': 'open Safari', 'navigate to \
+                                 Chrome', 'navigate to Open Code', 'go to text edit', 'switch \
+                                 back to VS Code', 'take me to Notes', 'Brave kholo'.",
                         "message": "Text to type: a task with more steps, such as 'open Safari \
                                     and check the login page', a request about a project, such \
                                     as 'open the settings file', 'navigate to the login tab' or \
@@ -411,7 +413,7 @@ impl Jev<'_> {
             kind.confidence,
             app.confidence
         );
-        let is_command = kind.choice == "open" && kind.confidence >= 0.2 && app.confidence >= 0.5;
+        let is_command = kind.choice == "open" && kind.confidence >= 0.6 && app.confidence >= 0.5;
         Ok(app_index(&app.choice).filter(|&i| is_command && i < apps.len()))
     }
 }
@@ -471,7 +473,7 @@ fn parse_answers(
         kind.confidence
     );
     // It names some window for most texts, so the other answers have to agree.
-    if kind.choice != "type" && kind.confidence >= 0.7 {
+    if kind.choice != "type" {
         return Ok(None);
     }
     let splits = phrases::instruction_splits(transcript);
@@ -843,6 +845,10 @@ mod tests {
         // An app that the message is only about.
         let topic = answers(slack, ("p0", 0.8), ("w4", 0.8), "message");
         assert_eq!(parse(&topic), None);
+        // Even when that is only a little more likely.
+        let mut unsure = topic;
+        unsure["answers"]["kind"]["confidence"] = json!(0.38);
+        assert_eq!(parse(&unsure), None);
 
         // No words say where to type, so it is for the window they are in.
         for part in [("p0", 0.4), ("none", 0.9), ("p99", 0.9)] {

@@ -397,6 +397,11 @@ impl<'a> Listener<'a> {
             if is_speaking && !was_speaking {
                 if draft.clips.is_empty() {
                     *started_in = ax::focus();
+                    let place = started_in.as_ref().map(Focus::describe);
+                    tracing::info!(
+                        "speech began in {}",
+                        place.as_deref().unwrap_or("no window")
+                    );
                 }
                 is_hex_dictating = self.is_hex_dictating().await;
                 next_refresh = Instant::now() + REFRESH;
@@ -409,6 +414,7 @@ impl<'a> Listener<'a> {
                 }
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
+                tracing::info!("heard {text:?}");
                 let answer = yes_or_no(&text);
                 if text.is_empty() && (offer.is_none() || answer.is_none()) {
                     // A noise doesn't answer the question.

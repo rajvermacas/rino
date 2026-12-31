@@ -6,6 +6,9 @@ use crate::{
     macos::{ax, settings},
 };
 use anyhow::{Context, Result, ensure};
+use std::fs::{File, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::{
     io::Write,
     path::PathBuf,
@@ -23,7 +26,21 @@ pub fn is_app() -> bool {
     std::env::current_exe().is_ok_and(|path| path.to_string_lossy().contains(".app/Contents/"))
 }
 
-/// Where the app logs. The log starts over at each launch.
+/// Starts a new log and keeps the one of the launch before as `Rino.previous.log`.
+/// They hold what was said, so only this user may read them.
+pub fn start_log(path: &Path) -> std::io::Result<File> {
+    let previous = path.with_extension("previous.log");
+    if std::fs::rename(path, &previous).is_ok() {
+        std::fs::set_permissions(&previous, Permissions::from_mode(0o600))?;
+    }
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Where the app logs.
 pub fn log_path() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join("Library/Logs/Rino.log"))
 }

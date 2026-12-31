@@ -310,7 +310,7 @@ async fn learn(mut config: Config) -> Result<()> {
 
 fn log_writer() -> BoxMakeWriter {
     let file = setup::log_path().filter(|_| setup::is_app());
-    match file.and_then(|path| std::fs::File::create(path).ok()) {
+    match file.and_then(|path| setup::start_log(&path).ok()) {
         Some(file) => BoxMakeWriter::new(std::sync::Mutex::new(file)),
         None => BoxMakeWriter::new(std::io::stderr),
     }

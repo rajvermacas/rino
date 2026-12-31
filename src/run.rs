@@ -274,6 +274,7 @@ impl App {
             self.step(Event::Approved)?;
             return Ok(None);
         };
+        tracing::info!("message {:?}", message.text);
         hud::take_click();
         hud::show(View {
             status: "Choosing the window…".into(),
@@ -383,6 +384,7 @@ impl App {
             .as_ref()
             .and_then(|d| d.message.clone())
             .unwrap_or(message.text);
+        tracing::info!("to type {text:?}");
         let target = match (&decision, chosen) {
             (Some(d), Some(target))
                 if !message.ask && router::is_sure(&self.config, d, &target.info) =>
