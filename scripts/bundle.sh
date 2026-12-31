@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds dist/Rino.app. Set RINO_SIGN_IDENTITY to a code signing certificate
-# so macOS keeps the app's permissions across rebuilds.
+# Builds dist/Rino.app, signed with the certificate in RINO_SIGN_IDENTITY or one
+# called "Rino Local Signing", so macOS keeps its permissions across rebuilds.
 set -eu
 cd "$(dirname "$0")/.."
 PATH="$HOME/.cargo/bin:$PATH"
@@ -10,5 +10,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/Rino.icns "$app/Contents/Resources/Rino.icns"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 cp target/release/rino "$app/Contents/MacOS/rino"
-codesign --force --sign "${RINO_SIGN_IDENTITY:--}" "$app"
+identity=${RINO_SIGN_IDENTITY:-}
+if [ -z "$identity" ]; then
+    # Not "-v": that hides certificates made on this Mac, which work as well.
+    identity=-
+    if security find-identity -p codesigning | grep -q '"Rino Local Signing"'; then
+        identity="Rino Local Signing"
+    fi
+fi
+codesign --force --sign "$identity" "$app"
 echo "built $app"

@@ -62,11 +62,11 @@ On first launch, Rino asks for Accessibility and Microphone and opens its settin
 where the OpenRouter key goes; it is kept in the login keychain. Settings (⚙) and Quit
 (✕) are on the pill and in the menu bar. The log of the latest launch is `~/Library/Logs/Rino.log`.
 
-Started from a terminal, Rino uses that terminal's permissions instead. The app is
-signed ad hoc by default, so macOS forgets its permissions after each update. To
-avoid that, create a certificate in Keychain Access (Certificate Assistant > Create
-a Certificate > Code Signing) and build with
-`RINO_SIGN_IDENTITY="its name" scripts/package.sh`.
+Started from a terminal, Rino uses that terminal's permissions instead. The scripts
+sign the app with a certificate called "Rino Local Signing" if there is one, or with
+`RINO_SIGN_IDENTITY="its name"`. Without one, macOS forgets the app's permissions
+after each update. To make one, use Keychain Access: Certificate Assistant > Create a
+Certificate > Code Signing.
 
 ## Privacy
 
