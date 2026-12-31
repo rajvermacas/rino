@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub struct App {
     pub pid: i32,
     pub name: String,

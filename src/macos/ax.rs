@@ -307,18 +307,28 @@ pub struct Focus {
     input: Option<Element>,
 }
 
-/// `None` if the app in front has no window.
+/// The window in front. When the app in front has none, such as an app that is only in
+/// the menu bar, or is Rino itself, it is the topmost window that can be seen.
 pub fn focus() -> Option<Focus> {
-    let app = super::window::running_apps()
-        .into_iter()
-        .find(|a| Element::app(a.pid).flag("AXFrontmost") == Some(true))?;
+    let apps = super::window::running_apps();
+    let is_front = |a: &&App| Element::app(a.pid).flag("AXFrontmost") == Some(true);
+    let front = apps.iter().find(is_front).and_then(focus_of);
+    front.or_else(|| {
+        let seen = super::window::front_to_back();
+        seen.iter()
+            .filter_map(|pid| apps.iter().find(|a| a.pid == *pid))
+            .find_map(focus_of)
+    })
+}
+
+fn focus_of(app: &App) -> Option<Focus> {
     let element = Element::app(app.pid);
     Some(Focus {
         window: element.element("AXFocusedWindow")?,
         input: element
             .element("AXFocusedUIElement")
             .filter(|e| e.is_editable(&app.bundle_id)),
-        app,
+        app: app.clone(),
     })
 }
 
