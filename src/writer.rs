@@ -173,19 +173,24 @@ pub async fn write(
     ask(config, PROMPT, &input.to_string()).await
 }
 
+/// Muse Ember refuses requests without any reasoning.
+fn accepted_effort<'a>(model: &str, effort: &'a str) -> &'a str {
+    if model.starts_with("muse") && effort == "none" {
+        "minimal"
+    } else {
+        effort
+    }
+}
+
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
     let model = settings::model();
-    // Reasoning only makes DeepSeek slower here. Not every model can do without.
-    let effort = if model.starts_with("deepseek") {
-        "none"
-    } else {
-        "low"
-    };
+    let effort = accepted_effort(model, settings::effort());
     let body = json!({
         "model": model,
         "reasoning_effort": effort,
-        "max_tokens": 1500,
+        // Includes the reasoning.
+        "max_tokens": 4000,
         "messages": [
             {"role": "system", "content": prompt},
             {"role": "user", "content": input},
@@ -275,6 +280,13 @@ mod tests {
         }
         assert!(reading_of("done").is_err());
         assert!(reading_of(r#"{"state":"maybe","leave_out":[]}"#).is_err());
+    }
+
+    #[test]
+    fn muse_always_gets_some_effort() {
+        assert_eq!(accepted_effort("muse-ember-1.1", "none"), "minimal");
+        assert_eq!(accepted_effort("muse-ember-1.1", "high"), "high");
+        assert_eq!(accepted_effort("deepseek-v4.1-flash", "none"), "none");
     }
 
     #[test]

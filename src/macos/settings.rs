@@ -21,7 +21,7 @@ use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaul
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 368.0;
+const HEIGHT: f64 = 404.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -41,13 +41,24 @@ const JEV_MODELS: [(&str, &str); 4] = [
     ("Jev 1.13", "typesafe/jev-1.13"),
 ];
 
-/// The LLMs that can write for the speaker. The first is the default.
+/// The LLMs that read and write for the speaker. The first is the default.
 const MODEL: &str = "WritingModel";
-const MODELS: [(&str, &str); 4] = [
-    ("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
+const MODELS: [(&str, &str); 5] = [
     ("Muse Ember 1.1", "muse-ember-1.1"),
+    ("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
     ("GLM 5.3 Flash", "glm-5.3-flash"),
+    ("GLM 5.3", "glm-5.3"),
     ("Hy4 Flash (slow)", "hy4-flash"),
+];
+
+/// How long the LLM may think. More is slower. The first is the default.
+const EFFORT: &str = "ReasoningEffort";
+const EFFORTS: [(&str, &str); 5] = [
+    ("Minimal", "minimal"),
+    ("None (not Muse Ember)", "none"),
+    ("Low", "low"),
+    ("Medium", "medium"),
+    ("High", "high"),
 ];
 
 /// The names of the API keys, once the config is known: for Jev and for the LLM.
@@ -105,6 +116,13 @@ define_class!(
         #[unsafe(method(chooseModel:))]
         fn choose_model_action(&self, sender: &NSPopUpButton) {
             save_choice(sender, MODEL);
+        }
+
+        // SAFETY: the signature is that of an action method, which only the
+        // effort menu sends.
+        #[unsafe(method(chooseEffort:))]
+        fn choose_effort_action(&self, sender: &NSPopUpButton) {
+            save_choice(sender, EFFORT);
         }
     }
 );
@@ -200,6 +218,11 @@ pub fn jev_model() -> &'static str {
 /// OpenCode's name for the LLM that writes, from any thread.
 pub fn model() -> &'static str {
     chosen(MODEL, &MODELS)
+}
+
+/// The chosen reasoning effort, from any thread.
+pub fn effort() -> &'static str {
+    chosen(EFFORT, &EFFORTS)
 }
 
 /// The saved choice, or else the first.
@@ -344,24 +367,25 @@ impl Settings {
         window.center();
 
         let inner = WIDTH - PAD * 2.0;
-        let keys = [key_field(main, 184.0), key_field(main, 78.0)];
+        let keys = [key_field(main, 220.0), key_field(main, 78.0)];
         let labels = [
-            heading(main, "Language", 330.0),
+            heading(main, "Language", 366.0),
             small_print(
                 main,
                 "If you only speak one, choosing it avoids mix-ups.",
-                302.0,
+                338.0,
             ),
-            heading(main, "Jev model", 248.0),
+            heading(main, "Jev model", 284.0),
             small_print(
                 main,
                 "Decides what to do and where. Your OpenRouter key:",
-                216.0,
+                252.0,
             ),
-            heading(main, "Writing model", 142.0),
+            heading(main, "Language model", 178.0),
+            heading(main, "Reasoning effort", 142.0),
             small_print(
                 main,
-                "Writes text for boxes, such as a comment. Your OpenCode key:",
+                "Reads your prompts and writes text for boxes. Your OpenCode key:",
                 110.0,
             ),
         ];
@@ -369,7 +393,7 @@ impl Settings {
             main,
             &target,
             sel!(chooseLanguage:),
-            325.0,
+            361.0,
             &LANGUAGES,
             languages(),
         );
@@ -377,11 +401,19 @@ impl Settings {
             main,
             &target,
             sel!(chooseJev:),
-            243.0,
+            279.0,
             &JEV_MODELS,
             jev_model(),
         );
-        let model = choice_menu(main, &target, sel!(chooseModel:), 137.0, &MODELS, model());
+        let model = choice_menu(main, &target, sel!(chooseModel:), 173.0, &MODELS, model());
+        let effort = choice_menu(
+            main,
+            &target,
+            sel!(chooseEffort:),
+            137.0,
+            &EFFORTS,
+            effort(),
+        );
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setFrame(rect(PAD, 50.0, inner, 18.0));
@@ -408,6 +440,7 @@ impl Settings {
             content.addSubview(&language);
             content.addSubview(&jev);
             content.addSubview(&model);
+            content.addSubview(&effort);
             for key in &keys {
                 content.addSubview(key);
             }

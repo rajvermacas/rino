@@ -125,7 +125,8 @@ waits for more, or for "send it now". Without a key for the LLM, with Jev off or
 a message is never sent by itself.
 
 An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
-window title and the name of the box. Its key and model are in the settings.
+window title and the name of the box. Its key, model and
+reasoning effort are in the settings. OpenCode says how long each model keeps the text.
 
 Each finished dictation is sent to OpenRouter with the names of your apps and of the
 text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set
