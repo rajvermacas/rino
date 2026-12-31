@@ -12,17 +12,18 @@ chooses the window, pastes the text and presses Return, without waiting. Until i
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
-Rino's microphone off until you press **Unmute**, and drops anything not yet sent.
+Rino's microphone off until you press **Unmute**. Text not yet sent
+stays.
 
-"Send the prompt now", "the prompt is completed" and "end of prompt" work too, as a
-sentence of their own. If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
+Any short remark of your own that only asks to send works too, such as "okay, I'm
+done, send it" or "ab bhej do", as a sentence of its own. If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
 English letters: "ise theek kar do".
 
-A message is everything said since the last 10 seconds of silence, up to 3 minutes.
-Speech that isn't followed by the stop phrase is dropped. To start with "Hey Rino"
+What you say stays in the panel, however long you pause, until you send or clear it.
+Only the newest 30 minutes of speech are kept. To start with "Hey Rino"
 instead, set `require_start_phrase = true`; `rino learn` then adapts it to your voice.
 
 | Say | Effect |
@@ -71,7 +72,7 @@ Certificate > Code Signing.
 ## Privacy
 
 Audio stays on this Mac and is never written to disk. TinyASR, a set of small models
-inside Rino, turns it into text; Rino keeps the text of up to 3 minutes of recent
+inside Rino, turns it into text; Rino keeps the text of up to 30 minutes of unsent
 speech in memory. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 

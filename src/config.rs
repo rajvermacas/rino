@@ -9,7 +9,6 @@ const DEFAULTS: &str = include_str!("../config.example.toml");
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub require_start_phrase: bool,
-    pub message_gap_seconds: u64,
     pub start_phrase: String,
     pub start_phrase_variants: Vec<String>,
     pub start_phrase_alone: Vec<String>,
@@ -20,6 +19,7 @@ pub struct Config {
     pub stop_phrase_variants: Vec<String>,
     pub send_phrases: Vec<String>,
     pub abort_phrase: String,
+    pub abort_phrase_variants: Vec<String>,
     pub match_threshold: f64,
     pub listen_during_capture: bool,
     pub chime_pause_ms: u64,

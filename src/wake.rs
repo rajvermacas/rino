@@ -24,6 +24,7 @@ const REFRESH: Duration = Duration::from_millis(500);
 const LOOSE_MATCH: f64 = 0.5;
 /// TinyASR often finds no words at all in clips shorter than this.
 const SHORT_CLIP: usize = RATE * 2;
+const MAX_DRAFT_SECONDS: usize = 30 * 60;
 
 /// What has been said since the last long silence, kept only in memory.
 #[derive(Debug, Default, PartialEq)]
@@ -44,17 +45,20 @@ impl Draft {
     }
 
     /// Someone may talk all day without the stop phrase, so only the newest
-    /// `max_seconds` are kept.
-    fn add(&mut self, clip: Clip, max_seconds: u64) {
+    /// `max_seconds` of speech are kept. Noise is not.
+    fn add(&mut self, clip: Clip, max_seconds: usize) {
+        if clip.text.is_empty() {
+            return;
+        }
         self.clips.push(clip);
         let mut total: usize = self.clips.iter().map(|c| c.samples).sum();
-        while total > max_seconds as usize * RATE && self.clips.len() > 1 {
+        while total > max_seconds * RATE && self.clips.len() > 1 {
             total -= self.clips.remove(0).samples;
         }
     }
 
     /// All that was said so far, followed by what is being said now.
-    fn text(&self, current: &str) -> String {
+    pub fn text(&self, current: &str) -> String {
         let said = self.clips.iter().map(|c| c.text.as_str());
         let parts: Vec<_> = said.chain([current]).filter(|t| !t.is_empty()).collect();
         parts.join(" ")
@@ -97,7 +101,7 @@ fn ending(
     tiny: &Tiny,
     config: &Config,
 ) -> Result<Ending> {
-    if ends_with(text, &config.abort_phrase, config.match_threshold) {
+    if phrases::is_abort(text, config) {
         return Ok(Ending::Abort);
     }
     if let Some(rest) = phrases::strip_stop(text, config) {
@@ -174,7 +178,8 @@ impl Input {
 /// Whether "cancel" is all that was said.
 pub fn is_cancel(text: &str, config: &Config) -> bool {
     ["cancel", &config.abort_phrase]
-        .iter()
+        .into_iter()
+        .chain(config.abort_phrase_variants.iter().map(String::as_str))
         .any(|phrase| sound::strip_suffix(text, phrase) == Some(""))
 }
 
@@ -289,21 +294,21 @@ impl<'a> Listener<'a> {
     }
 
     /// Waits for the stop phrase and returns all that was said before it,
-    /// showing it on screen meanwhile. Starts with `draft` and then `audio`.
+    /// showing it on screen meanwhile. Starts with `draft` and then `audio`. What
+    /// is said stays in `draft` until it is sent, aborted or cleared.
     pub async fn wait_for_message(
         &mut self,
         tiny: &Tiny,
-        mut draft: Draft,
+        draft: &mut Draft,
         mut audio: Option<Vec<f32>>,
     ) -> Result<Message> {
-        let gap = Duration::from_secs(self.config.message_gap_seconds);
         let waiting = format!("Say “{}” to send", self.config.stop_phrase);
-        let mut last_speech = Instant::now();
         let mut next_refresh = Instant::now();
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
         hud::take_click();
+        show(waiting.clone(), false, draft.text(""));
         loop {
             let utterance = match audio.take() {
                 Some(audio) => Some(audio),
@@ -311,7 +316,7 @@ impl<'a> Listener<'a> {
             };
             match hud::take_click() {
                 Some(Click::Cancel) => {
-                    draft = Draft::default();
+                    *draft = Draft::default();
                     self.segmenter.ignore_current();
                     hud::idle();
                     tracing::info!("cleared");
@@ -326,7 +331,7 @@ impl<'a> Listener<'a> {
                             language,
                             text: tiny.transcribe(audio, language)?,
                         };
-                        draft.add(clip, self.config.max_capture_seconds);
+                        draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
                     let said = phrases::strip_stop(&said, self.config).unwrap_or(&said);
@@ -345,10 +350,8 @@ impl<'a> Listener<'a> {
             }
             was_speaking = is_speaking;
             if let Some(audio) = utterance {
-                last_speech = Instant::now();
                 if is_hex_dictating || self.is_hex_dictating().await {
-                    draft = Draft::default();
-                    hud::idle();
+                    show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
                 let language = tiny.language(&audio, draft.language());
@@ -362,14 +365,14 @@ impl<'a> Listener<'a> {
                 match ending {
                     Ending::Abort => return Ok(Message::Aborted),
                     Ending::Stop(rest) => {
-                        draft.add(clip(rest), self.config.max_capture_seconds);
+                        draft.add(clip(rest), MAX_DRAFT_SECONDS);
                         return Ok(Message::Finished {
                             wake: self.finish(&draft.text("")),
-                            draft: Some(draft),
+                            draft: Some(std::mem::take(draft)),
                         });
                     }
                     Ending::None => {
-                        draft.add(clip(text), self.config.max_capture_seconds);
+                        draft.add(clip(text), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
                     }
                 }
@@ -381,9 +384,6 @@ impl<'a> Listener<'a> {
                 show("Listening…".into(), true, draft.text(&rough));
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
-            } else if !is_speaking && !draft.clips.is_empty() && last_speech.elapsed() > gap {
-                draft = Draft::default();
-                hud::idle();
             }
             tokio::time::sleep(POLL).await;
         }
@@ -441,6 +441,13 @@ mod tests {
             draft.add(clip, 10);
         }
         assert_eq!(draft.text("and now"), "part 2 part 3 and now");
+        assert_eq!(draft.text(""), "part 2 part 3");
+        let noise = Clip {
+            samples: 60 * RATE,
+            language: Language::English,
+            text: String::new(),
+        };
+        draft.add(noise, 10);
         assert_eq!(draft.text(""), "part 2 part 3");
     }
 

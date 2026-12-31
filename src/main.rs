@@ -4,6 +4,7 @@ mod hex;
 mod macos;
 mod phrases;
 mod pin;
+mod request;
 mod romanize;
 mod router;
 mod run;

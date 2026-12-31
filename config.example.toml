@@ -2,11 +2,9 @@
 # Every value below is the built-in default, so you can delete what you don't change.
 
 # When false, you just talk. Whatever you said before the stop phrase is sent, and
-# speech that isn't followed by it is dropped without leaving this Mac.
+# speech that isn't followed by it stays on screen until you send or clear it.
 # When true, a dictation starts with the start phrase and Hex records it.
 require_start_phrase = false
-# Without a start phrase, a message begins after this much silence.
-message_gap_seconds = 10
 
 start_phrase = "hey rino"
 # Other phrases that also start a dictation, including ways Hex may mishear
@@ -30,9 +28,10 @@ start_phrase_alone = [
 # phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
 # Other phrases that do the same.
-stop_phrase_variants = ["yeah it's done", "yads done"]
+stop_phrase_variants = ["yeah it's done", "yads done", "yes done", "yes it's done"]
 # These also end a message, but only as a sentence of their own, so that "don't
-# send the prompt" doesn't.
+# send the prompt" doesn't. So do other short remarks that only ask to send, such as
+# "okay, I'm done, please submit it"; those need no listing.
 send_phrases = [
     "send the prompt", "send the prompt now", "send prompt", "send prompt now",
     "send a prompt", "send a prompt now", "send this prompt", "send this prompt now",
@@ -44,6 +43,8 @@ send_phrases = [
 ]
 # Said just before the stop phrase, this throws the dictation away.
 abort_phrase = "cancel prompt"
+# These do the same, as a sentence of their own.
+abort_phrase_variants = ["cancel the prompt", "clear prompt", "clear the prompt"]
 # How alike heard and configured phrases must be, 0.0 to 1.0.
 match_threshold = 0.85
 

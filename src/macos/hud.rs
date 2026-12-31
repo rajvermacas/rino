@@ -173,10 +173,11 @@ pub fn idle() {
     });
 }
 
-/// Shows that Rino is muted, with the button to undo it.
-pub fn muted() {
+/// Shows that Rino is muted, with the button to undo it and any unsent text.
+pub fn muted(text: String) {
     show(View {
         status: "Muted".into(),
+        text,
         mute: "Unmute",
         ..View::default()
     });

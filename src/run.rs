@@ -107,6 +107,8 @@ impl App {
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
         let mut resume: Option<Resume> = None;
+        // Kept while muted, and while the microphone is gone.
+        let mut unsent = Draft::default();
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
@@ -116,11 +118,14 @@ impl App {
                     self.config.stop_phrase
                 );
             }
-            let (draft, audio, input) = match resume.take() {
-                Some(r) => (r.draft, Some(r.audio), Some(r.input)),
+            let (audio, input) = match resume.take() {
+                Some(r) => {
+                    unsent = r.draft;
+                    (Some(r.audio), Some(r.input))
+                }
                 None => {
                     hud::idle();
-                    (Draft::default(), None, None)
+                    (None, None)
                 }
             };
             let listen = async {
@@ -131,19 +136,21 @@ impl App {
                     let wake = listener.wait_for_start().await?;
                     return Ok(Some((wake, None)));
                 };
-                Ok(match listener.wait_for_message(tiny, draft, audio).await? {
-                    wake::Message::Finished { wake, draft } => {
-                        Some((wake, draft.map(|d| (d, listener.into_input()))))
-                    }
-                    wake::Message::Aborted => None,
-                })
+                Ok(
+                    match listener.wait_for_message(tiny, &mut unsent, audio).await? {
+                        wake::Message::Finished { wake, draft } => {
+                            Some((wake, draft.map(|d| (d, listener.into_input()))))
+                        }
+                        wake::Message::Aborted => None,
+                    },
+                )
             };
             // When muted, the listener is dropped, which releases the microphone.
             let wake: Result<_> = tokio::select! {
                 biased;
                 () = until_muted(true) => {
                     tracing::info!("muted");
-                    hud::muted();
+                    hud::muted(unsent.text(""));
                     until_muted(false).await;
                     tracing::info!("unmuted");
                     continue;
@@ -151,8 +158,12 @@ impl App {
                 wake = listen => wake,
             };
             let (wake, draft) = match wake {
-                Ok(Some(heard)) => heard,
+                Ok(Some(heard)) => {
+                    unsent = Draft::default();
+                    heard
+                }
                 Ok(None) => {
+                    unsent = Draft::default();
                     tracing::info!("dropped what was said");
                     play(Chime::Canceled);
                     continue;

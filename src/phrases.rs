@@ -1,6 +1,6 @@
 //! Fuzzy phrase matching that leaves the surrounding text untouched.
 
-use crate::{config::Config, sound};
+use crate::{config::Config, request, sound};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -91,6 +91,7 @@ pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
                     .map(without_lead_in)
                     .find(|rest| is_sentence_start(text, rest.len()))
             })
+            .or_else(|| request::strip(text))
             .map(|rest| rest.trim_end_matches([',', ' ', '-', '–', '—']))
     };
     let mut rest = strip(text)?;
@@ -98,6 +99,17 @@ pub fn strip_stop<'a>(text: &'a str, config: &Config) -> Option<&'a str> {
         rest = shorter;
     }
     Some(rest)
+}
+
+/// Whether `text` ends by asking to throw the message away.
+pub fn is_abort(text: &str, config: &Config) -> bool {
+    strip_suffix(text, &config.abort_phrase, config.match_threshold).is_some()
+        || config
+            .abort_phrase_variants
+            .iter()
+            .filter_map(|phrase| sound::strip_suffix(text, phrase))
+            .map(without_lead_in)
+            .any(|rest| is_sentence_start(text, rest.len()))
 }
 
 /// Drops the "yeah" of "yeah, send it now".
@@ -338,6 +350,26 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_thrown_away_only_when_asked() {
+        let c = config();
+        for text in [
+            "Fix it. Cancel prompt.",
+            "Fix it. Cancel the prompt.",
+            "Okay, clear the pront.",
+            "Clear prompt",
+        ] {
+            assert!(is_abort(text, &c), "{text}");
+        }
+        for text in [
+            "Don't clear the prompt.",
+            "Add a button to cancel the prompt",
+            "Clear the prompt box first.",
+        ] {
+            assert!(!is_abort(text, &c), "{text}");
+        }
+    }
+
+    #[test]
     fn send_phrases_must_be_a_sentence_of_their_own() {
         let c = config();
         for text in [
@@ -346,6 +378,10 @@ mod tests {
             "Fix it. End of prompt. yeh dan. Yeah, it's done.",
             "Fix it. Yads done.",
             "Fix it. Yeah send it now.",
+            "Fix it. Yes, it's done.",
+            "Fix it. Yes done",
+            "Fix it. And now... Send it...",
+            "Fix it. Yes, it's done, yes done, and now... Send it...",
             "Fix it. Okay, please send the prompt.",
             "Fix it. It's done...",
         ] {
@@ -356,6 +392,10 @@ mod tests {
         for text in [
             "Don't send the prompt.",
             "Yeah, don't send it now.",
+            "Write the mail and send it to Dana.",
+            "Write the mail but don't send it.",
+            "Yes, one.",
+            "Yes, I am done with that part.",
             "Tell me when it's done.",
             "Add a button to send the prompt",
             "The prompt is not completed.",
@@ -377,13 +417,7 @@ mod tests {
         ] {
             assert_eq!(strip_stop(text, &c), Some("Fix it."), "{text}");
         }
-        for text in [
-            "Yeah, gone.",
-            "Yeah, one.",
-            "Yeah, I'm done.",
-            "Is it done?",
-            "Yeah, don't",
-        ] {
+        for text in ["Yeah, gone.", "Yeah, one.", "Is it done?", "Yeah, don't"] {
             assert_eq!(strip_stop(text, &c), None, "{text}");
         }
     }
