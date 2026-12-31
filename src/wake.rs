@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 const EARLY_CHECK: usize = RATE * 2;
 /// A little less than the microphone buffers.
 const KEPT_AUDIO: Duration = Duration::from_secs(9);
+/// Half a second.
+const QUIET_FRAMES: usize = 16;
 /// How often a step is tried.
 const STEP_TRIES: usize = 3;
 const POLL: Duration = Duration::from_millis(30);
@@ -248,6 +250,9 @@ pub struct Listener<'a> {
     tiny: Option<&'a Tiny>,
     vad: &'a mut Silero,
     segmenter: Segmenter,
+    /// Frames without speech since the detector last started afresh, if a short answer
+    /// is expected.
+    quiet_frames: Option<usize>,
     input: Input,
 }
 
@@ -274,6 +279,7 @@ impl<'a> Listener<'a> {
             tiny,
             vad,
             segmenter: Segmenter::new(&config.vad),
+            quiet_frames: None,
             input,
         }
     }
@@ -293,6 +299,14 @@ impl<'a> Listener<'a> {
             if let Some(utterance) = self.segmenter.push(&frame, score) {
                 return Ok(Some(utterance));
             }
+            if let Some(quiet) = &mut self.quiet_frames {
+                let is_quiet = score < 0.15 && self.segmenter.current().is_none();
+                *quiet = if is_quiet { *quiet + 1 } else { 0 };
+                if *quiet >= QUIET_FRAMES {
+                    *quiet = 0;
+                    self.vad.forget();
+                }
+            }
         }
         Ok(None)
     }
@@ -309,6 +323,13 @@ impl<'a> Listener<'a> {
         Ok(())
     }
 
+    /// For a question that a single short word may answer.
+    pub fn expect_short_answer(&mut self) {
+        self.segmenter.expect_short_answer();
+        self.quiet_frames = Some(0);
+        self.vad.forget();
+    }
+
     pub fn is_hearing_speech(&self) -> bool {
         self.segmenter.current().is_some()
     }
@@ -316,6 +337,7 @@ impl<'a> Listener<'a> {
     /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.tiny {
+            Some(tiny) if self.quiet_frames.is_some() => tiny.transcribe_answer(audio),
             Some(tiny) => tiny.transcribe(audio, Language::English),
             None => self.hex.transcribe(audio).await,
         }
@@ -469,6 +491,9 @@ impl<'a> Listener<'a> {
                                 Outcome::Done | Outcome::Opened | Outcome::Stopped(_) => {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
+                                    // What was said meanwhile belongs here, not where
+                                    // the request was made.
+                                    *started_in = ax::focus();
                                     if let Outcome::Stopped(step) = outcome {
                                         tracing::warn!("stopped at {step:?}");
                                         show("Couldn't do this:".into(), false, step);
@@ -563,7 +588,15 @@ impl<'a> Listener<'a> {
                 Ok(Outcome::Done) => {}
                 Ok(Outcome::Opened) => pid = None,
                 // Something to say in a chat, which waits for "send it".
-                Ok(Outcome::Message) if i + 1 == count => return Ok(Outcome::Rest(text)),
+                Ok(Outcome::Message) if i + 1 == count => {
+                    // The step says what to do ("ask how tides work"), not the message.
+                    let window = ax::focus();
+                    let app = window.as_ref().map_or("", Focus::app_name);
+                    let title = window.as_ref().map(Focus::title).unwrap_or_default();
+                    let llm = &self.config.llm;
+                    let written = writer::write(llm, app, &title, "message", &text).await;
+                    return Ok(Outcome::Rest(written.unwrap_or(text)));
+                }
                 Ok(Outcome::Stopped(what)) => return Ok(Outcome::Stopped(what)),
                 Ok(_) => return Ok(Outcome::Stopped(text)),
                 Err(e) => {

@@ -294,9 +294,8 @@ pub fn pin_command(text: &str, config: &Config) -> Option<Pin> {
 pub fn choice(text: &str, count: usize) -> Option<usize> {
     let heard = words(text);
     let heard: Vec<&str> = heard.iter().map(|w| w.norm.as_str()).collect();
-    let (word, announced) = match heard[..] {
-        [word] => (word, false),
-        ["number" | "nambar" | "option", word] => (word, true),
+    let word = match heard[..] {
+        [word] | ["number" | "nambar" | "option", word] => word,
         _ => return None,
     };
     let n = match word {
@@ -305,10 +304,10 @@ pub fn choice(text: &str, count: usize) -> Option<usize> {
         "3" | "three" => 3,
         "4" | "four" => 4,
         "5" | "five" => 5,
-        // Alone, these are more likely a stray word than a number.
-        "won" if announced => 1,
-        "to" | "too" if announced => 2,
-        "for" if announced => 4,
+        // The same sounds, spelled as other words.
+        "won" => 1,
+        "to" | "too" => 2,
+        "for" => 4,
         _ => return None,
     };
     (n <= count).then(|| n - 1)
@@ -615,7 +614,7 @@ mod tests {
         assert_eq!(choice("Number two.", 3), Some(1));
         assert_eq!(choice("nambar 2.", 5), Some(1));
         assert_eq!(choice("number to", 3), Some(1));
-        assert_eq!(choice("to", 3), None);
+        assert_eq!(choice("To.", 3), Some(1));
         assert_eq!(choice("four", 3), None);
         assert_eq!(choice("two things", 3), None);
     }

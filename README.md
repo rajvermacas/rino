@@ -50,7 +50,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | "pin claude" / "unpin" (then the stop phrase) | keeps sending to one alias |
 | "cancel", or a number when asked | answers the preview |
 
-When Rino isn't sure, or can't see an editable input, it shows numbered
+When the window has no text box, or several and nothing tells which, Rino shows numbered
 choices and types nothing. They stay up until you pick one or cancel.
 
 ## Settings
@@ -98,8 +98,8 @@ does all the listening and writing.
 Rino understands English and Hindi. If you speak only one, choose it under **Language**
 in the settings.
 
-A message goes to the text box where you began speaking. If the cursor is in none, Jev
-chooses the box that the message fits. To use another box of that
+A message goes to the text box where you began speaking. If the cursor is in none,
+it goes to the box you last used in that window, or else Jev chooses the one it fits. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 
 Rino also does things in the current window, without asking first:

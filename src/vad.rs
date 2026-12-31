@@ -35,6 +35,11 @@ impl Silero {
         })
     }
 
+    /// Starts afresh. After speech and then silence, it hardly notices a short word.
+    pub fn forget(&mut self) {
+        self.state.fill(0.0);
+    }
+
     /// How likely this frame is speech, 0.0 to 1.0.
     pub fn score(&mut self, frame: &[f32]) -> Result<f32> {
         let input = [&self.context[..], frame].concat();
@@ -53,6 +58,8 @@ impl Silero {
 pub struct Segmenter {
     threshold: f32,
     silence_frames: usize,
+    /// Anything shorter is taken for a noise.
+    min_voiced: usize,
     preroll_frames: usize,
     preroll: VecDeque<Vec<f32>>,
     speech: Option<Speech>,
@@ -79,10 +86,16 @@ impl Segmenter {
         Self {
             threshold: config.threshold,
             silence_frames: frames(config.silence_ms).max(1),
+            min_voiced: MIN_VOICED,
             preroll_frames: frames(config.preroll_ms),
             preroll: VecDeque::new(),
             speech: None,
         }
+    }
+
+    /// Lets through a single short word, such as "two".
+    pub fn expect_short_answer(&mut self) {
+        self.min_voiced = 2;
     }
 
     /// Adds a frame. Returns the whole utterance once it has ended.
@@ -113,7 +126,7 @@ impl Segmenter {
             return None;
         }
         let speech = self.speech.take()?;
-        (!speech.ignored && speech.voiced >= MIN_VOICED).then_some(speech.audio)
+        (!speech.ignored && speech.voiced >= self.min_voiced).then_some(speech.audio)
     }
 
     /// The utterance in progress, if it isn't being ignored.
@@ -163,6 +176,23 @@ mod tests {
         assert!(feed(&mut s, &[0.9, 0.9, 0.0, 0.0, 0.0]).is_empty());
         let dip = [0.9, 0.9, 0.9, 0.0, 0.0, 0.9, 0.9, 0.0, 0.0, 0.0];
         assert_eq!(feed(&mut s, &dip).len(), 1);
+    }
+
+    #[test]
+    fn a_short_answer_counts_only_when_one_is_expected() {
+        let config = VadConfig {
+            threshold: 0.5,
+            silence_ms: 96,
+            preroll_ms: 0,
+        };
+        let is_heard = |mut s: Segmenter| {
+            let scores = [0.9, 0.9, 0.9, 0.0, 0.0, 0.0, 0.0];
+            scores.iter().any(|&p| s.push(&[0.0; FRAME], p).is_some())
+        };
+        assert!(!is_heard(Segmenter::new(&config)));
+        let mut expecting = Segmenter::new(&config);
+        expecting.expect_short_answer();
+        assert!(is_heard(expecting));
     }
 
     #[test]

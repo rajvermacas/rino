@@ -95,16 +95,49 @@ impl Tiny {
         self.transcribe_once(samples, other)
     }
 
+    /// The answer to a question with numbered choices.
+    pub fn transcribe_answer(&self, samples: &[f32]) -> Result<String> {
+        let numbers = [
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "number one",
+            "number two",
+            "cancel",
+        ];
+        // A lone "two" may only be recognised with some silence around it.
+        for pause in [0, RATE / 2, RATE / 5] {
+            let silence = vec![0.0; pause];
+            let padded = [&silence, samples, &silence].concat();
+            let text = self.transcribe_expecting(&numbers, &padded, Language::English)?;
+            if !text.is_empty() {
+                return Ok(text);
+            }
+        }
+        Ok(String::new())
+    }
+
     /// Like `transcribe`, but with a single try, for speech that isn't over.
     pub fn transcribe_once(&self, samples: &[f32], language: Language) -> Result<String> {
+        let expected: Vec<&str> = self.expected.iter().map(String::as_str).collect();
+        self.transcribe_expecting(&expected, samples, language)
+    }
+
+    fn transcribe_expecting(
+        &self,
+        expected: &[&str],
+        samples: &[f32],
+        language: Language,
+    ) -> Result<String> {
         let (models, code) = match language {
             Language::English => (&self.english, "en"),
             Language::Hindi => (&self.hindi, "hi"),
         };
         let mut run =
             Transcription::new(models, code, DEFAULT_BEAM).map_err(|e| anyhow!("TinyASR: {e}"))?;
-        let expected: Vec<&str> = self.expected.iter().map(String::as_str).collect();
-        run.set_context_phrases(&expected, 0.0);
+        run.set_context_phrases(expected, 0.0);
         run.push(samples);
         run.finish();
         let mut text = String::new();
@@ -125,6 +158,7 @@ mod tests {
     #[test]
     fn silence_has_no_words() {
         let tiny = Tiny::new(vec!["yeah done".into()]).unwrap();
+        assert_eq!(tiny.transcribe_answer(&[0.0; 16_000]).unwrap(), "");
         for language in [Language::English, Language::Hindi] {
             assert_eq!(tiny.transcribe(&[0.0; 16_000], language).unwrap(), "");
         }

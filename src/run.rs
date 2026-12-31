@@ -22,6 +22,7 @@ use std::{pin::pin, process::Stdio, time::Duration};
 use tokio::time::{Instant, sleep, timeout};
 
 const MAX_CHOICES: usize = 5;
+const MAX_LAST_BOXES: usize = 20;
 const POLL: Duration = Duration::from_millis(30);
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
@@ -71,6 +72,8 @@ pub struct App {
     judge: Option<Judge>,
     /// The window of the last message, offered first when Rino has to ask.
     last: Option<ax::Element>,
+    /// Each window with the box last written into, the latest at the end.
+    last_boxes: Vec<(ax::Element, ax::Element)>,
     state: State,
 }
 
@@ -148,6 +151,7 @@ impl App {
             tiny,
             judge,
             last: None,
+            last_boxes: Vec::new(),
             state: State::Idle,
         })
     }
@@ -390,12 +394,29 @@ impl App {
             }
         }
 
-        // Without a cursor in any of several boxes, the message shows which one it is for.
+        // Without a cursor in any of several boxes, the conversation goes on in the one last
+        // used. In a window that is new to Rino, the message shows which one it is for.
         let boxes: Vec<_> = targets.iter().map(|t| &t.info).collect();
         let has_choice = boxes.len() > 1 && !boxes.iter().any(|c| c.is_focused);
         let jev = &self.config.jev;
-        if decision.is_none() && has_choice && !message.ask && jev.enabled && !jev.on_this_mac {
-            let chosen = router::Jev::new(jev)?.box_for(&message.text, &boxes).await;
+        let has_choice = has_choice && !message.ask && message.alias.is_none();
+        if decision.is_none() && has_choice {
+            let is_last = |t: &&Target| {
+                let mut used = self.last_boxes.iter();
+                used.any(|(w, b)| *w == t.window && t.input.as_ref() == Some(b))
+            };
+            decision = targets.iter().find(is_last).map(|t| router::Decision {
+                target_id: t.info.id.clone(),
+                confidence: 1.0,
+                reason: "the box last used in this window".into(),
+                message: None,
+            });
+        }
+        if decision.is_none() && has_choice && jev.enabled && !jev.on_this_mac {
+            let chosen = match router::Jev::new(jev) {
+                Ok(jev) => jev.box_for(&message.text, &boxes).await,
+                Err(e) => Err(e),
+            };
             decision = chosen.unwrap_or_else(|e| {
                 tracing::warn!("Jev: {e:#}");
                 None
@@ -451,7 +472,14 @@ impl App {
             ..View::default()
         });
         let window = target.window.clone();
+        let input = target.input.clone();
         paste(&self.config, target, &text, true)?;
+        if let Some(input) = input {
+            self.last_boxes.retain(|(w, _)| *w != window);
+            self.last_boxes.push((window.clone(), input));
+            let extra = self.last_boxes.len().saturating_sub(MAX_LAST_BOXES);
+            self.last_boxes.drain(..extra);
+        }
         self.last = Some(window);
         Ok(None)
     }
@@ -598,6 +626,9 @@ impl App {
         let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
+        if let Some(open) = &mut listener {
+            open.expect_short_answer();
+        }
         loop {
             match hud::take_click() {
                 Some(Click::Cancel) => bail!("canceled"),
@@ -613,6 +644,7 @@ impl App {
             };
             match open.hear_within(Duration::from_millis(100)).await {
                 Ok(Some(text)) => {
+                    tracing::info!("answer: {text:?}");
                     if wake::is_cancel(&text, &self.config) {
                         bail!("canceled by voice");
                     }

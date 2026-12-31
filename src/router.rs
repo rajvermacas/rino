@@ -138,7 +138,8 @@ impl Router for Rules<'_> {
         }
         let boxes: Vec<_> = candidates
             .iter()
-            .filter(|c| c.is_editable && !c.is_app())
+            // Not one in another window.
+            .filter(|c| c.is_editable && c.id.starts_with(BOX_ID))
             .collect();
         match boxes.as_slice() {
             [only] => decide(only, 0.95, "the only input".into()),
@@ -856,7 +857,10 @@ pub async fn decide(
             }
             // Never ask online instead.
             None if config.jev.on_this_mac => Ok(None),
-            _ => Jev::new(&config.jev)?.route(transcript, candidates).await,
+            _ => match Jev::new(&config.jev) {
+                Ok(jev) => jev.route(transcript, candidates).await,
+                Err(e) => Err(e),
+            },
         };
         match answer {
             Ok(None) => {}
@@ -921,10 +925,10 @@ mod tests {
         config.jev.api_key_env = String::new();
         config.jev.on_this_mac = false;
         config.jev.enabled = true;
-        let mut only = candidate("a", "com.a", "A");
+        let mut only = candidate("box-0", "com.a", "A");
         (only.is_focused, only.is_editable) = (false, true);
         let decision = decide(&config, None, None, None, "Fix it.", &[only.clone()]).await;
-        assert_eq!(decision.unwrap().unwrap().target_id, "a");
+        assert_eq!(decision.unwrap().unwrap().target_id, "box-0");
 
         let mut focused = candidate("b", "com.b", "B");
         (focused.is_focused, focused.is_editable) = (true, true);
