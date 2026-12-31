@@ -8,7 +8,7 @@ use crate::{
         ax::{self, Focus, Target},
         hud::{self, Click, View},
         inject::{self, Outcome},
-        screen, window,
+        window,
     },
     phrases::{self, Pin, Wake},
     pin, router,
@@ -375,7 +375,6 @@ impl App {
             }
         };
         self.step(Event::TargetsReady)?;
-        let mut decision = decision;
         if let Some(d) = &decision
             && let Some(app) = candidates.iter().find(|c| c.id == d.target_id)
             && app.is_app()
@@ -391,26 +390,6 @@ impl App {
             }
         }
 
-        // Without a cursor in any of several boxes, a picture shows which one it is.
-        let boxes: Vec<_> = targets.iter().map(|t| &t.info).collect();
-        let has_choice = boxes.len() > 1 && !boxes.iter().any(|c| c.is_focused);
-        if decision.is_none()
-            && has_choice
-            && !message.ask
-            && self.config.jev.enabled
-            && !self.config.jev.on_this_mac
-            && ax::is_front(targets[0].pid)
-            && let Some(picture) = screen::picture(targets[0].pid)
-        {
-            let jev = router::Jev::new(&self.config.jev)?;
-            decision = jev
-                .box_for(&message.text, &boxes, &picture)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!("Jev: {e:#}");
-                    None
-                });
-        }
         if targets.is_empty() {
             // Nowhere to type in this window, so ask for another.
             targets = ax::scrape();

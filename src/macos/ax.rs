@@ -412,10 +412,6 @@ impl Focus {
     }
 }
 
-pub fn is_front(pid: i32) -> bool {
-    Element::app(pid).flag("AXFrontmost") == Some(true)
-}
-
 /// Waits until typing would land in an input of `app`, which was just opened. If it
 /// has none focused, focuses its first one. `None` if it has no input at all.
 pub fn focus_input(app: &App, patience: Duration) -> Option<Focus> {

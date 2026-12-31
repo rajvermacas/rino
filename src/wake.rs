@@ -8,11 +8,10 @@ use crate::{
     macos::{
         ax::{self, Focus},
         hud::{self, Click, View},
-        screen,
         window::{self, Installed},
     },
     phrases::{self, Wake},
-    router::{After, Command, Jev, Place, Scene},
+    router::{After, Command, Jev, Scene},
     run, sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
@@ -134,28 +133,6 @@ fn busy(status: &str, said: &str) {
         cancel: "Stop",
         ..View::default()
     });
-}
-
-enum Clickable {
-    Control(String, ax::Element),
-    /// An app, and a place on the screen.
-    Spot(i32, (f64, f64)),
-}
-
-impl Clickable {
-    /// Whether it worked.
-    fn click(&self) -> bool {
-        match self {
-            Self::Control(name, control) => {
-                let is_pressed = control.press();
-                tracing::info!("clicked {name:?}: {is_pressed}");
-                is_pressed
-            }
-            Self::Spot(pid, spot) => screen::click(*pid, *spot)
-                .inspect_err(|e| tracing::warn!("{e:#}"))
-                .is_ok(),
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -633,15 +610,12 @@ impl<'a> Listener<'a> {
         let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
         let window = window.filter(|w| w.is_current());
         let targets = window.map(Focus::targets).unwrap_or_default();
-        let picture = window.and_then(|w| screen::picture(w.pid()));
-        tracing::info!("asking Jev, picture: {}", picture.is_some());
         let title = window.map(Focus::title).unwrap_or_default();
         let app = window.map_or("", Focus::app_name);
         let scene = Scene {
             app,
             title: &title,
             boxes: targets.iter().map(|t| &t.info).collect(),
-            picture: picture.as_ref(),
         };
         let command = Jev::new(&self.config.jev)?
             .command(said, is_step, &names, &scene)
@@ -685,30 +659,20 @@ impl<'a> Listener<'a> {
     async fn click(&self, window: &Focus, said: &str) -> Result<Outcome> {
         busy("Looking at the window…", said);
         let mut controls = window.controls();
-        let picture = screen::picture(window.pid());
-        tracing::info!(
-            "{} controls, picture: {}",
-            controls.len(),
-            picture.is_some()
-        );
+        tracing::info!("{} controls", controls.len());
         let names: Vec<String> = controls.iter().map(|(name, _)| name.clone()).collect();
         let place = Jev::new(&self.config.jev)?
-            .click(said, window.app_name(), &names, picture.as_ref())
+            .click(said, window.app_name(), &names)
             .await?;
-        let place = match place {
-            Some(Place::Control(i)) => {
-                let (name, control) = controls.swap_remove(i);
-                Clickable::Control(name, control)
-            }
-            Some(Place::Spot(x, y)) => {
-                let spot = picture.and_then(|p| p.spot(x, y));
-                Clickable::Spot(window.pid(), spot.context("no such place")?)
-            }
-            None => return Ok(Outcome::Missing),
+        let Some(place) = place else {
+            return Ok(Outcome::Missing);
         };
+        let (name, control) = controls.swap_remove(place);
         // The window may have changed in the meantime.
         ensure!(window.is_current(), "another window is in front now");
-        ensure!(place.click(), "the click may not have worked");
+        let is_pressed = control.press();
+        tracing::info!("clicked {name:?}: {is_pressed}");
+        ensure!(is_pressed, "the click may not have worked");
         Ok(Outcome::Done)
     }
 

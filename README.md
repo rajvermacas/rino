@@ -113,9 +113,8 @@ Rino also does things in the current window, without asking first:
 This can delete, buy or post something if you say so, or if Rino misunderstands you.
 
 To tell these apart, Rino sends the first words of each message, up to the first pause, to
-OpenRouter as soon as they are spoken, with a picture of that one window and the names of
-its boxes and buttons. macOS asks once to allow Screen Recording; without it Rino goes
-by the names alone. The picture is never written to disk.
+OpenRouter as soon as they are spoken, with the names of the boxes in that window. For a
+click it also sends the names of the buttons. It never takes or sends a picture.
 
 An LLM on OpenCode writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key and model are in the settings.

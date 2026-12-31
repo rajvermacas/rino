@@ -4,7 +4,7 @@
 use crate::{
     config::{Alias, Config, JevConfig},
     judge::Judge,
-    macos::{screen::Picture, settings},
+    macos::settings,
     phrases, setup,
 };
 use anyhow::{Context, Result, ensure};
@@ -326,9 +326,6 @@ impl<'a> Jev<'a> {
     }
 }
 
-/// What a request calls the picture of the window.
-const PICTURE: &str = "window_picture";
-
 fn which_app(apps: &[String]) -> Value {
     let mut names: Map<String, Value> = apps
         .iter()
@@ -375,20 +372,12 @@ pub enum After {
     Nothing,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Place {
-    Control(usize),
-    /// Fractions of the picture's width and height.
-    Spot(f64, f64),
-}
-
 /// The window that the speaker is in.
 #[derive(Default)]
 pub struct Scene<'a> {
     pub app: &'a str,
     pub title: &'a str,
     pub boxes: Vec<&'a Candidate>,
-    pub picture: Option<&'a Picture>,
 }
 
 impl Jev<'_> {
@@ -401,16 +390,10 @@ impl Jev<'_> {
         }
     }
 
-    fn body(&self, state: Value, questions: Value, picture: Option<&Picture>) -> Value {
+    fn body(&self, state: Value, questions: Value) -> Value {
         let mut body = json!({"state": state, "questions": questions});
         if !self.model().is_empty() {
             body["model"] = self.model().into();
-        }
-        if let Some(picture) = picture {
-            body["state"]["window"] = PICTURE.into();
-            body["assets"] = json!({
-                PICTURE: {"type": "image", "format": "jpg", "data_base64": picture.base64},
-            });
         }
         body
     }
@@ -510,35 +493,16 @@ impl Jev<'_> {
             "text_boxes": names,
             "speech": said,
         });
-        let reply = self
-            .ask(&self.body(state, questions, scene.picture))
-            .await?;
+        let reply = self.ask(&self.body(state, questions)).await?;
         parse_command(&reply, apps.len(), &scene.boxes)
     }
 
-    /// What to click in a window of `app` to do what `said` asks. A spot in the picture
-    /// is only for windows that don't name their `controls`.
-    pub async fn click(
-        &self,
-        said: &str,
-        app: &str,
-        controls: &[String],
-        picture: Option<&Picture>,
-    ) -> Result<Option<Place>> {
+    /// What to click in a window of `app` to do what `said` asks. It is an
+    /// index of `controls`.
+    pub async fn click(&self, said: &str, app: &str, controls: &[String]) -> Result<Option<usize>> {
         let state = json!({"app": app, "speech": said});
         if controls.is_empty() {
-            if picture.is_none() {
-                return Ok(None);
-            }
-            let questions = json!({"spot": {
-                "type": "box",
-                "instructions": format!("In the image {PICTURE}: the control to click to do this: {said}"),
-            }});
-            let reply = self.ask(&self.body(state, questions, picture)).await?;
-            let spot = &reply["answers"]["spot"]["box"];
-            let middle = |a: &str, b: &str| Some((spot[a].as_f64()? + spot[b].as_f64()?) / 2.0);
-            let place = middle("left", "right").zip(middle("top", "bottom"));
-            return Ok(place.map(|(x, y)| Place::Spot(x, y)));
+            return Ok(None);
         }
         let mut names: Map<String, Value> = controls
             .iter()
@@ -554,47 +518,14 @@ impl Jev<'_> {
             "instructions": "Which control of the window would do what the speaker asks?",
             "criteria": names,
         }});
-        let reply = self.ask(&self.body(state, questions, picture)).await?;
+        let reply = self.ask(&self.body(state, questions)).await?;
         let control = Choice::deserialize(&reply["answers"]["control"])?;
         tracing::info!("click? {} {:.2}", control.choice, control.confidence);
         let index = control
             .choice
             .strip_prefix('c')
             .and_then(|i| i.parse().ok());
-        Ok(index.filter(|&i| i < controls.len()).map(Place::Control))
-    }
-
-    /// Which of `boxes` the message `text` belongs in, by the look of the window. For
-    /// when none has the cursor.
-    pub async fn box_for(
-        &self,
-        text: &str,
-        boxes: &[&Candidate],
-        picture: &Picture,
-    ) -> Result<Option<Decision>> {
-        let names: Map<String, Value> = boxes
-            .iter()
-            .map(|c| (c.id.clone(), c.option().into()))
-            .collect();
-        let questions = json!({"box": {
-            "type": "choice",
-            "instructions": "The speaker dictated this message in the window of the picture. Into \
-                             which of its text boxes would they type it?",
-            "criteria": names,
-        }});
-        let state = json!({"message": text});
-        let reply = self
-            .ask(&self.body(state, questions, Some(picture)))
-            .await?;
-        let choice = Choice::deserialize(&reply["answers"]["box"])?;
-        tracing::info!("box by picture: {} {:.2}", choice.choice, choice.confidence);
-        let is_known = boxes.iter().any(|c| c.id == choice.choice);
-        Ok(is_known.then_some(Decision {
-            target_id: choice.choice,
-            confidence: choice.confidence,
-            reason: "chosen by Jev from a picture".into(),
-            message: None,
-        }))
+        Ok(index.filter(|&i| i < controls.len()))
     }
 }
 
