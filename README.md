@@ -95,6 +95,9 @@ speech in memory. What it hears and where it types it is also logged on this Mac
 only by you. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 
+Rino understands English and Hindi. If you speak only one, choose it under **Language**
+in the settings.
+
 A message goes to the text box where you began speaking. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 

@@ -663,9 +663,13 @@ pub async fn decide(
     candidates: &[Candidate],
 ) -> Result<Option<Decision>> {
     if spoken.is_none() && config.jev.enabled {
-        let answer = match judge.filter(|_| config.jev.on_this_mac) {
-            Some(judge) => Local(judge).route(transcript, candidates).await,
-            None => Jev::new(&config.jev)?.route(transcript, candidates).await,
+        let answer = match judge {
+            Some(judge) if config.jev.on_this_mac => {
+                Local(judge).route(transcript, candidates).await
+            }
+            // Never ask online instead.
+            None if config.jev.on_this_mac => Ok(None),
+            _ => Jev::new(&config.jev)?.route(transcript, candidates).await,
         };
         match answer {
             Ok(None) => {}
@@ -681,13 +685,14 @@ pub async fn decide(
 }
 
 /// If it is unsure which window of the app the speaker is in was meant, it is the
-/// one they are in.
+/// one they are in. Another box of that window is worth asking about.
 fn prefer_current(config: &Config, decision: Decision, candidates: &[Candidate]) -> Decision {
     let chosen = candidates.iter().find(|c| c.id == decision.target_id);
     let current = candidates.iter().find(|c| c.is_focused);
     match (chosen, current) {
         (Some(chosen), Some(current))
             if decision.confidence < config.jev.min_confidence
+                && !chosen.id.starts_with(BOX_ID)
                 && chosen.app_name == current.app_name =>
         {
             Decision {
@@ -881,6 +886,28 @@ mod tests {
         assert_eq!(choose(1, 0.4), all[0].id);
         assert_eq!(choose(1, 0.9), all[1].id);
         assert_eq!(choose(2, 0.4), all[2].id);
+        all[1].id = format!("{BOX_ID}1");
+        let decision = Decision {
+            target_id: all[1].id.clone(),
+            confidence: 0.4,
+            reason: String::new(),
+            message: None,
+        };
+        let kept = prefer_current(&config, decision, &all);
+        assert_eq!((kept.target_id, kept.confidence), (all[1].id.clone(), 0.4));
+    }
+
+    #[tokio::test]
+    async fn on_this_mac_never_asks_online() {
+        let config = Config::parse(
+            "[jev]\nenabled = true\non_this_mac = true\nurl = \"http://127.0.0.1:9/x\"",
+        )
+        .unwrap();
+        let mut all = windows();
+        all[0].is_focused = true;
+        // Asking the unreachable server would end in `None`.
+        let decision = decide(&config, None, None, None, "Fix the bug.", &all).await;
+        assert_eq!(decision.unwrap().unwrap().target_id, all[0].id);
     }
 
     #[test]

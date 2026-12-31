@@ -1,6 +1,9 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
-use crate::setup;
+use crate::{
+    setup,
+    tiny::{Language, Languages},
+};
 use anyhow::anyhow;
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -11,15 +14,23 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
+    NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 176.0;
+const HEIGHT: f64 = 252.0;
 const PAD: f64 = 20.0;
+
+/// Where macOS keeps the choice, and what can be chosen.
+const LANGUAGE: &str = "Language";
+const LANGUAGES: [(&str, Languages); 3] = [
+    ("English and Hindi", Languages::Both),
+    ("English", Languages::Only(Language::English)),
+    ("Hindi", Languages::Only(Language::Hindi)),
+];
 
 /// The name of the API key, once the config is known.
 static KEY_NAME: OnceLock<String> = OnceLock::new();
@@ -55,6 +66,20 @@ define_class!(
         #[unsafe(method(save:))]
         fn save_action(&self, _: Option<&NSObject>) {
             save();
+        }
+
+        // SAFETY: the signature is that of an action method, which only the
+        // language menu sends.
+        #[unsafe(method(chooseLanguage:))]
+        fn choose_language_action(&self, sender: &NSPopUpButton) {
+            if let Some(title) = sender.titleOfSelectedItem() {
+                // SAFETY: a string is a property list object.
+                unsafe {
+                    NSUserDefaults::standardUserDefaults()
+                        .setObject_forKey(Some(&title), &NSString::from_str(LANGUAGE));
+                }
+                tracing::info!("language: {title}");
+            }
         }
     }
 );
@@ -137,6 +162,16 @@ fn item(
     item
 }
 
+/// The languages to listen for, from any thread.
+pub fn languages() -> Languages {
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(LANGUAGE));
+    let saved = saved.map(|s| s.to_string()).unwrap_or_default();
+    LANGUAGES
+        .into_iter()
+        .find(|(name, _)| *name == saved)
+        .map_or(Languages::Both, |(_, languages)| languages)
+}
+
 /// Opens the settings window, from any thread.
 pub fn open() {
     DispatchQueue::main().exec_async(|| {
@@ -208,6 +243,32 @@ impl Settings {
         window.center();
 
         let inner = WIDTH - PAD * 2.0;
+        let language = NSTextField::labelWithString(&NSString::from_str("Language"), main);
+        language.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        language.setFrame(rect(PAD, 214.0, 100.0, 18.0));
+        let menu = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(main),
+            rect(WIDTH - PAD - 200.0, 209.0, 200.0, 26.0),
+            false,
+        );
+        for (name, languages) in LANGUAGES {
+            menu.addItemWithTitle(&NSString::from_str(name));
+            if languages == self::languages() {
+                menu.selectItemWithTitle(&NSString::from_str(name));
+            }
+        }
+        // SAFETY: the target implements the action and is kept in `Settings`.
+        unsafe {
+            menu.setTarget(Some(target.as_ref()));
+            menu.setAction(Some(sel!(chooseLanguage:)));
+        }
+        let hint = NSTextField::labelWithString(
+            &NSString::from_str("If you only speak one, choosing it avoids mix-ups."),
+            main,
+        );
+        hint.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        hint.setFrame(rect(PAD, 184.0, inner, 18.0));
         let title = NSTextField::labelWithString(&NSString::from_str("OpenRouter API key"), main);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
         title.setFrame(rect(PAD, 136.0, inner, 18.0));
@@ -243,6 +304,9 @@ impl Settings {
         version.setFrame(rect(PAD, 18.0, 240.0, 16.0));
         button.setFrame(rect(WIDTH - PAD - 80.0, 12.0, 80.0, 32.0));
         if let Some(content) = window.contentView() {
+            content.addSubview(&language);
+            content.addSubview(&menu);
+            content.addSubview(&hint);
             content.addSubview(&title);
             content.addSubview(&note);
             content.addSubview(&key);

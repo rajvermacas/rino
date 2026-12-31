@@ -10,7 +10,16 @@ if [ ! -O "$app" ] || [ ! -O "$app/Contents/MacOS/rino" ]; then
 fi
 scripts/bundle.sh
 new=$(mktemp -d /Applications/.rino-update.XXXXXX)
-trap 'rm -rf "$new"' EXIT
+# Unless the new one runs, the old one comes back.
+finish() {
+    if [ -d "$new/old.app" ]; then
+        rm -rf "$app"
+        mv "$new/old.app" "$app" && open "$app" && echo "put the old Rino back" >&2
+    fi
+    rm -rf "$new"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 ditto dist/Rino.app "$new/Rino.app"
 codesign --verify --strict "$new/Rino.app"
 # A second Rino would show up in Spotlight next to the installed one.
@@ -25,19 +34,17 @@ while is_running; do
     sleep 0.2
 done
 mv "$app" "$new/old.app"
-if ! mv "$new/Rino.app" "$app"; then
-    mv "$new/old.app" "$app"
-    exit 1
-fi
+mv "$new/Rino.app" "$app"
 # macOS refuses to open it for a moment after the old one quit.
 sleep 2
 for _ in 1 2 3; do
     open "$app" || true
     sleep 2
     if is_running; then
+        rm -rf "$new/old.app"
         echo "running Rino $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
         exit 0
     fi
 done
-echo "Rino is installed but didn't start" >&2
+echo "the new Rino didn't start" >&2
 exit 1

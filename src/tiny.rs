@@ -1,7 +1,7 @@
 //! TinyASR, small speech models inside Rino. They write down everything that is
 //! said, in English or Hindi, without Hex.
 
-use crate::{audio::RATE, config::Config, romanize::romanize};
+use crate::{audio::RATE, config::Config, macos::settings, romanize::romanize};
 use anyhow::{Result, anyhow};
 use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription, lid};
 
@@ -14,6 +14,14 @@ const SHORT: usize = RATE * 2;
 pub enum Language {
     English,
     Hindi,
+}
+
+/// What the speaker chose in the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Languages {
+    #[default]
+    Both,
+    Only(Language),
 }
 
 pub struct Tiny {
@@ -49,9 +57,12 @@ impl Tiny {
         })
     }
 
-    /// The language of 16 kHz mono audio. Short audio is taken to be in the
-    /// language spoken just before it.
+    /// The language of 16 kHz mono audio, unless the settings name the only one. Short
+    /// audio is taken to be in the language spoken just before it.
     pub fn language(&self, samples: &[f32], before: Option<Language>) -> Language {
+        if let Languages::Only(language) = settings::languages() {
+            return language;
+        }
         if let Some(before) = before
             && samples.len() < ENOUGH_TO_TELL
         {
@@ -74,7 +85,7 @@ impl Tiny {
         }
         let silence = [0.0; RATE / 2];
         let text = self.transcribe_once(&[&silence, samples, &silence].concat(), language)?;
-        if !text.is_empty() {
+        if !text.is_empty() || settings::languages() != Languages::Both {
             return Ok(text);
         }
         let other = match language {

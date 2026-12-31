@@ -144,8 +144,8 @@ enum Ending {
     Abort,
 }
 
-/// Opens an app, with the cursor in an input where it has one.
-fn open(app: &Installed) {
+/// Opens an app, with the cursor in an input where it has one. Whether it opened.
+fn open(app: &Installed) -> bool {
     tracing::info!("opening {}", app.name);
     hud::show(View {
         status: format!("Opening {}…", app.name),
@@ -156,8 +156,12 @@ fn open(app: &Installed) {
         Ok(app) => {
             let focus = ax::focus_input(&app, Duration::from_secs(2));
             tracing::info!("opened, ready for text: {}", focus.is_some());
+            true
         }
-        Err(e) => tracing::warn!("{e:#}"),
+        Err(e) => {
+            tracing::warn!("{e:#}");
+            false
+        }
     }
 }
 
@@ -414,7 +418,7 @@ impl<'a> Listener<'a> {
                 }
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
-                tracing::info!("heard {text:?}");
+                tracing::info!("heard {language:?} {text:?}");
                 let answer = yes_or_no(&text);
                 if text.is_empty() && (offer.is_none() || answer.is_none()) {
                     // A noise doesn't answer the question.
@@ -449,8 +453,8 @@ impl<'a> Listener<'a> {
                         if draft.clips.is_empty()
                             && let Some(judge) = judge
                             && let Some(app) = self.app_to_open(judge, &text).await
+                            && open(&app)
                         {
-                            open(&app);
                             show(waiting.clone(), false, String::new());
                             continue;
                         }
