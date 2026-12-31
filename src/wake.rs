@@ -8,6 +8,7 @@ use crate::{
     macos::{
         ax::{self, Element, Focus},
         hud::{self, Click, View},
+        settings,
         window::{self, Installed},
     },
     phrases::{self, Exact, Wake},
@@ -186,6 +187,8 @@ fn ending(text: &str, config: &Config) -> Ending {
 /// What became of something said.
 #[derive(Debug, PartialEq)]
 enum Outcome {
+    /// Done, and this is to be shown.
+    Told(String),
     Done,
     /// Done, and another app is in front because of it.
     Opened,
@@ -629,18 +632,23 @@ impl<'a> Listener<'a> {
                             is_broken_off = outcome == Outcome::Unfinished;
                             match outcome {
                                 Outcome::Message | Outcome::Missing | Outcome::Unfinished => {}
-                                Outcome::Done | Outcome::Opened | Outcome::Stopped(_) => {
+                                Outcome::Done
+                                | Outcome::Opened
+                                | Outcome::Told(_)
+                                | Outcome::Stopped(_) => {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
                                     check = None;
                                     // What was said meanwhile belongs here, not where
                                     // the request was made.
                                     *started_in = ax::focus();
-                                    if let Outcome::Stopped(step) = outcome {
-                                        tracing::warn!("stopped at {step:?}");
-                                        show("Couldn't do this:".into(), false, step);
-                                    } else {
-                                        show(waiting.clone(), false, String::new());
+                                    match outcome {
+                                        Outcome::Stopped(step) => {
+                                            tracing::warn!("stopped at {step:?}");
+                                            show("Couldn't do this:".into(), false, step);
+                                        }
+                                        Outcome::Told(what) => show(what, false, String::new()),
+                                        _ => show(waiting.clone(), false, String::new()),
                                     }
                                     continue;
                                 }
@@ -817,6 +825,13 @@ impl<'a> Listener<'a> {
                     ensure!(open(&apps.swap_remove(app)), "it didn't open");
                     Ok(Outcome::Opened)
                 }
+                (Some(Command::Language(Some(languages))), _) => {
+                    let name = settings::set_languages(languages);
+                    Ok(Outcome::Told(format!("Rino now listens for {name}")))
+                }
+                (Some(Command::Language(None)), _) => Ok(Outcome::Told(
+                    "Which language: English, Hindi or both?".into(),
+                )),
                 (Some(Command::Click), Some(window)) => self.click(window, said).await,
                 (Some(Command::Write(id, after)), Some(window)) => {
                     let target = targets.iter().find(|t| t.info.id == id);

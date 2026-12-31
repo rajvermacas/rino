@@ -69,6 +69,8 @@ struct Settings {
     /// Show the saved keys, masked, until others are typed over them.
     keys: [Retained<NSTextField>; 2],
     status: Retained<NSTextField>,
+    /// Can also be changed by voice.
+    language: Retained<NSPopUpButton>,
     /// Buttons and menus do not keep their target alive.
     _target: Retained<Actions>,
     _icon: Retained<NSStatusItem>,
@@ -210,6 +212,22 @@ pub fn languages() -> Languages {
     chosen(LANGUAGE, &LANGUAGES)
 }
 
+/// Listens for these languages from now on, from any thread. Returns their name.
+pub fn set_languages(languages: Languages) -> &'static str {
+    let choice = LANGUAGES.iter().find(|(_, l)| *l == languages);
+    let name = choice.unwrap_or(&LANGUAGES[0]).0;
+    save_name(LANGUAGE, &NSString::from_str(name));
+    DispatchQueue::main().exec_async(move || {
+        SETTINGS.with_borrow(|settings| {
+            if let Some(settings) = settings {
+                let name = NSString::from_str(name);
+                settings.language.selectItemWithTitle(&name);
+            }
+        });
+    });
+    name
+}
+
 /// OpenRouter's name for the Jev to ask, from any thread.
 pub fn jev_model() -> &'static str {
     chosen(JEV_MODEL, &JEV_MODELS)
@@ -235,13 +253,17 @@ fn chosen<T: Copy>(setting: &str, choices: &[(&str, T)]) -> T {
 
 fn save_choice(menu: &NSPopUpButton, setting: &str) {
     if let Some(title) = menu.titleOfSelectedItem() {
-        // SAFETY: a string is a property list object.
-        unsafe {
-            NSUserDefaults::standardUserDefaults()
-                .setObject_forKey(Some(&title), &NSString::from_str(setting));
-        }
-        tracing::info!("{setting}: {title}");
+        save_name(setting, &title);
     }
+}
+
+fn save_name(setting: &str, name: &NSString) {
+    // SAFETY: a string is a property list object.
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(name), &NSString::from_str(setting));
+    }
+    tracing::info!("{setting}: {name}");
 }
 
 /// A menu at `y` that saves with `action`.
@@ -452,6 +474,7 @@ impl Settings {
             window,
             keys,
             status,
+            language,
             _target: target,
             _icon: icon,
         }

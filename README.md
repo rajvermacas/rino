@@ -34,7 +34,8 @@ If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** pu
 text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
-English letters: "ise theek kar do".
+English letters: "ise theek kar do". To change what it listens for, say "change the Rino
+language to Hindi" or "Rino ki language English kar do", or use the settings.
 
 What you say stays in the panel, however long you pause, until you send or clear it.
 Only the newest 30 minutes of speech are kept. To start with "Hey Rino"

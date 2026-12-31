@@ -6,6 +6,7 @@ use crate::{
     judge::Judge,
     macos::settings,
     phrases, setup,
+    tiny::{Language, Languages},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -359,6 +360,8 @@ pub enum Command {
     Write(String, After),
     /// Do several things in a row, or go to a website.
     Steps,
+    /// Listen for these languages from now on. `None` if they didn't say which.
+    Language(Option<Languages>),
     /// The speaker only paused, the rest is still to come.
     Unfinished,
     Message,
@@ -432,6 +435,12 @@ impl Jev<'_> {
                               blue lamp' in a shop, 'answer that we agree' in a mail, 'the \
                               postcode is 4021' in a form, 'let him know I called' in a chat \
                               with a person, 'usse kaho theek hai'.",
+                    "language": "To change which language this voice app, Rino, itself listens \
+                                 for, right now: 'change the Rino language to Hindi', 'switch \
+                                 your language to English', 'Rino ki language English kar do', \
+                                 'ab se Hindi aur English dono suno'. Not the language of a \
+                                 text, a website or another app, and not a wish to build or \
+                                 discuss such a feature.",
                     "message": "To type all the words exactly as they are. In a chat with an AI \
                                 assistant, a code editor or a terminal nearly everything is \
                                 this, also requests to look up, write, answer or comment on \
@@ -442,6 +451,17 @@ impl Jev<'_> {
                                 using an app, as a question, a report or an example: 'if I say \
                                 look for a lamp, it should find lamps', 'I opened Chrome'.",
                 },
+            },
+        });
+        questions["language"] = json!({
+            "type": "choice",
+            "instructions": "If they want to change the language that the voice app listens for: \
+                             to which one? From one to another means the second.",
+            "criteria": {
+                "english": "Only English.",
+                "hindi": "Only Hindi.",
+                "both": "Both English and Hindi, or a mix.",
+                "unclear": "They don't say to which, or it is another language.",
             },
         });
         if !is_step {
@@ -595,6 +615,16 @@ fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Opt
         "click" => Some(Command::Click),
         "steps" => Some(Command::Steps),
         "message" => Some(Command::Message),
+        "language" => {
+            let language = Choice::deserialize(&answers["language"])?;
+            let is_clear = language.confidence >= 0.5;
+            Some(Command::Language(match language.choice.as_str() {
+                "english" if is_clear => Some(Languages::Only(Language::English)),
+                "hindi" if is_clear => Some(Languages::Only(Language::Hindi)),
+                "both" if is_clear => Some(Languages::Both),
+                _ => None,
+            }))
+        }
         "write" if !boxes.is_empty() => {
             let id = Choice::deserialize(&answers["box"])?.choice;
             let after = match Choice::deserialize(&answers["after"])?.choice.as_str() {
@@ -1175,6 +1205,18 @@ mod tests {
         assert_eq!(parse("message", 0.9, "", &[]), Some(Command::Message));
         assert_eq!(parse("message", 0.4, "", &[]), None);
         assert_eq!(parse("steps", 0.9, "", &[]), Some(Command::Steps));
+        let to = |language: &str| {
+            let reply = json!({"answers": {
+                "app": {"choice": "none", "confidence": 0.9},
+                "kind": {"choice": "language", "confidence": 0.9},
+                "language": {"choice": language, "confidence": 0.9},
+            }});
+            parse_command(&reply, 2, &[]).unwrap()
+        };
+        let hindi = Languages::Only(Language::Hindi);
+        assert_eq!(to("hindi"), Some(Command::Language(Some(hindi))));
+        assert_eq!(to("both"), Some(Command::Language(Some(Languages::Both))));
+        assert_eq!(to("unclear"), Some(Command::Language(None)));
         let cut = json!({"answers": {
             "app": {"choice": "none", "confidence": 0.9},
             "kind": {"choice": "write", "confidence": 0.9},
