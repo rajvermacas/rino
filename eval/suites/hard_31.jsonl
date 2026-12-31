@@ -1,0 +1,31 @@
+{"id": "hard_31-000", "text": "I have three points. The first is", "state": "cut", "split": "tune"}
+{"id": "hard_31-001", "text": "Can you check the logs? I think the error is", "state": "cut", "split": "tune"}
+{"id": "hard_31-002", "text": "The thing is, and I know this sounds weird, but", "state": "cut", "split": "tune"}
+{"id": "hard_31-003", "text": "I don't know if this is the right place to say it, but I think", "state": "cut", "split": "tune"}
+{"id": "hard_31-004", "text": "Open the file, check the code, and tell me what", "state": "cut", "split": "tune"}
+{"id": "hard_31-005", "text": "Mujhe lagta hai ki issue", "state": "cut", "split": "tune"}
+{"id": "hard_31-006", "text": "Do baatein hain. Pehli baat yeh ki", "state": "cut", "split": "tune"}
+{"id": "hard_31-007", "text": "So, um, the thing is, the reason is", "state": "cut", "split": "tune"}
+{"id": "hard_31-008", "text": "Let me think about how to phrase this.", "state": "cut", "split": "tune"}
+{"id": "hard_31-009", "text": "I want to start by saying", "state": "cut", "split": "tune"}
+{"id": "hard_31-010", "text": "The plan has two steps. Step one, open the file.", "state": "open", "split": "tune"}
+{"id": "hard_31-011", "text": "We need to fix the login bug. Wait, actually let me explain.", "state": "open", "split": "tune"}
+{"id": "hard_31-012", "text": "Wait, before you answer, I want to add one more thing.", "state": "open", "split": "tune"}
+{"id": "hard_31-013", "text": "Okay that's it, send it. Actually no, let me add one more line.", "state": "open", "split": "tune"}
+{"id": "hard_31-014", "text": "I have one more thing to add.", "state": "open", "split": "tune"}
+{"id": "hard_31-015", "text": "Let me rephrase that.", "state": "open", "split": "tune"}
+{"id": "hard_31-016", "text": "There are a few things we need to discuss.", "state": "open", "split": "tune"}
+{"id": "hard_31-017", "text": "Mujhe ek cheez clear karni hai.", "state": "open", "split": "tune"}
+{"id": "hard_31-018", "text": "The plan has two steps. Step one, open the file. Step two, save it.", "state": "done", "split": "tune"}
+{"id": "hard_31-019", "text": "Can you check the logs? I think the error is in the auth file.", "state": "done", "split": "tune"}
+{"id": "hard_31-020", "text": "I want to ask you something. What is the difference between these two?", "state": "done", "split": "tune"}
+{"id": "hard_31-021", "text": "Wait, before you answer, I want to add one more thing: the tests are failing.", "state": "done", "split": "tune"}
+{"id": "hard_31-022", "text": "Open the file, check the code, and tell me what is wrong.", "state": "done", "split": "tune"}
+{"id": "hard_31-023", "text": "Mujhe lagta hai ki issue config mein hai.", "state": "done", "split": "tune"}
+{"id": "hard_31-024", "text": "Send the report to the team.", "state": "done", "split": "tune"}
+{"id": "hard_31-025", "text": "Send me the logs when you are done.", "state": "done", "split": "tune"}
+{"id": "hard_31-026", "text": "I will send it later.", "state": "done", "split": "tune"}
+{"id": "hard_31-027", "text": "I want to change the file— no wait, I mean the config.", "state": "done", "split": "tune"}
+{"id": "hard_31-028", "text": "Send it to the chat.", "state": "send", "split": "tune"}
+{"id": "hard_31-029", "text": "Theek hai, aur kuch nahi. Send kar do.", "state": "send", "split": "tune"}
+{"id": "hard_31-030", "text": "Yeh final draft hai, isko bhej do.", "state": "send", "split": "tune"}
