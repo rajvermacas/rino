@@ -343,15 +343,12 @@ impl Check {
         let name = state.name();
         match state {
             State::Cut => format!("{name} · go on"),
-            State::Send => name.to_owned(),
-            State::Open => format!("{name} · {} s", self.seconds_left(OPEN_SILENCE)),
-            State::Done => format!("{name} · {} s", self.seconds_left(DONE_SILENCE)),
+            State::Done | State::Send => name.to_owned(),
+            State::Open => {
+                let left = OPEN_SILENCE.saturating_sub(self.quiet_since.elapsed());
+                format!("{name} · {} s", left.as_millis().div_ceil(1000))
+            }
         }
-    }
-
-    fn seconds_left(&self, silence: Duration) -> u64 {
-        let left = silence.saturating_sub(self.quiet_since.elapsed());
-        left.as_millis().div_ceil(1000) as u64
     }
 
     /// Whether to send the message now.
