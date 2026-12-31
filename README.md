@@ -27,7 +27,7 @@ and sends the rest. The model is optional and not in the package. Rino looks in
 
 With **Send when I sound finished** turned on in Settings, no phrase is needed. Smart Turn
 (`assets/smart_turn.onnx`, BSD-2-Clause) hears from your voice whether a sentence is
-finished, and Rino then counts down from 4 seconds (`auto_send_seconds`). Keep talking, say
+finished, and Rino then counts down from 8 seconds (`auto_send_seconds`). Keep talking, say
 "cancel" or press **Wait** to stop it. A long pause after a full sentence sends too early.
 
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the

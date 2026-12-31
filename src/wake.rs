@@ -467,6 +467,7 @@ impl<'a> Listener<'a> {
                         }
                         if settings::auto_send()
                             && said.split_whitespace().count() >= MIN_AUTO_WORDS
+                            && !phrases::is_thinking(&said)
                             && turn.is_finished(&audio)?
                         {
                             tracing::info!("sounds finished");

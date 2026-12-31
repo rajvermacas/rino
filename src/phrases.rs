@@ -127,6 +127,53 @@ pub fn strip_mute(text: &str) -> Option<&str> {
     .find(|rest| is_sentence_start(text, rest.len()))
 }
 
+/// Whether the last sentence says that more will follow, or trails off. Its voice
+/// may sound finished all the same.
+pub fn is_thinking(text: &str) -> bool {
+    const THINKING: &[&str] = &[
+        "let me think",
+        "let me see",
+        "let me check",
+        "thinking",
+        "wait",
+        "hold on",
+        "hang on",
+        "one second",
+        "one sec",
+        "one minute",
+        "one moment",
+        "just a second",
+        "just a minute",
+        "just a moment",
+        "give me a",
+        "hmm",
+        "um",
+        "uh",
+        "ek minute",
+        "ek second",
+        "ruko",
+        "ruk",
+        "sochne do",
+        "soch raha",
+        "soch rahi",
+    ];
+    let text = text.trim_end();
+    if text.ends_with("...") || text.ends_with(['…', ',']) {
+        return true;
+    }
+    let last = text
+        .rsplit(['.', '!', '?', '…', '।'])
+        .find(|s| s.contains(char::is_alphanumeric))
+        .unwrap_or_default();
+    let words: Vec<String> = last
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let last = format!(" {} ", words.join(" "));
+    THINKING.iter().any(|t| last.contains(&format!(" {t} ")))
+}
+
 /// Drops the "yeah" of "yeah, send it now".
 fn without_lead_in(mut text: &str) -> &str {
     while let Some(rest) = ["yeah", "yes", "okay", "ok", "please", "now", "and"]
@@ -362,6 +409,25 @@ mod tests {
         );
         assert_eq!(strip_suffix("", "ship it", 0.85), None);
         assert_eq!(strip_suffix("ship it", "ship it", 0.85), Some(""));
+    }
+
+    #[test]
+    fn thinking_aloud_is_noticed() {
+        for text in [
+            "I need to know how does I know. Let me think.",
+            "Fix it. Wait, one second.",
+            "Ise theek karo. Ek minute ruko.",
+            "So what I want is...",
+        ] {
+            assert!(is_thinking(text), "{text}");
+        }
+        for text in [
+            "Let me think. Okay, make it blue.",
+            "Add a waiting room.",
+            "",
+        ] {
+            assert!(!is_thinking(text), "{text}");
+        }
     }
 
     #[test]
