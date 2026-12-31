@@ -2,3 +2,7 @@
 /dist
 /jev.log
 .DS_Store
+# Made from personal dictation logs, so they stay on this Mac.
+/eval/candidates.jsonl
+/eval/gold.jsonl
+/eval/suites/log_*.jsonl
