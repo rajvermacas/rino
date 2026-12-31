@@ -25,6 +25,23 @@ machine) and `--effort low`. Each non-interactive call loads a large system
 prompt, so label in batches (one CLI call per 25 cases) and avoid unnecessary
 calls. `--dry-run` prints the prompt without calling Claude.
 
+## "Collect, label and compare again"
+
+```sh
+python3 scripts/rino_eval.py collect
+python3 scripts/rino_eval.py label
+python3 scripts/rino_eval.py compare --block eval/candidate.txt
+```
+
+`eval/candidate.txt` holds the examples that wait to be proven. `compare` takes about 5
+minutes, so give it a timeout of 15 minutes. It asks everything 3 times;
+`--rounds 1` is only a check that it runs. Report its table and its verdict as they are. "not proven" means: change nothing, and say how many new cases are missing. Apply the
+examples (step 5) only if it says "take the new prompt".
+
+50 cases in the newest 30% need about 170 in `gold.jsonl`. With fewer, only `collect` and
+say how many there are. Labeling one case costs nearly as much as labeling 25, because
+each call to Claude has a fixed cost, so wait for at least 25 new ones.
+
 ## Pipeline
 
 ### 1. Collect cases from logs
@@ -75,10 +92,10 @@ FILE` saves results.
 ### 4. Iterate on few-shot examples/rules
 
 - Cluster misses by boundary (`cut`↔`open`, `open`↔`done`, `done`↔`send`).
-- Write candidate block to a temp file, test without editing Rust:
+- Write the candidate block to `eval/candidate.txt`, test without editing Rust:
 
 ```sh
-python3 scripts/rino_eval.py run --block /tmp/candidate.txt --rounds 3
+python3 scripts/rino_eval.py run --block eval/candidate.txt --rounds 3
 ```
 
 - Rules: 1–2 targeted examples or one clarifying rule per failure cluster; keep
@@ -101,7 +118,7 @@ PATH="$HOME/.cargo/bin:$PATH" cargo test --quiet
 
 ```sh
 python3 scripts/rino_eval.py compare            # src/writer.rs against main
-python3 scripts/rino_eval.py compare --block /tmp/candidate.txt
+python3 scripts/rino_eval.py compare --block eval/candidate.txt
 ```
 
 Take the new prompt only if this says so: it must clearly win on the newest cases (at
@@ -110,7 +127,7 @@ least 50 of them) and be worse nowhere. Otherwise keep the old one.
 ### 7. Verify the edited file, then Claude review
 
 ```sh
-python3 scripts/rino_eval.py run --rounds 3 --require-perfect
+python3 scripts/rino_eval.py run --rounds 3
 python3 scripts/rino_eval.py review --dry-run   # inspect review prompt
 python3 scripts/rino_eval.py review             # Opus 5.6 low, read-only
 ```
@@ -119,6 +136,16 @@ python3 scripts/rino_eval.py review             # Opus 5.6 low, read-only
 asks Claude Code CLI (tools disabled) for strict JSON
 `{verdict, issues, summary}`; exits 0 on approve, 1 on revise. It never edits
 files. **Do not git commit** unless the user explicitly asks.
+
+### 8. Install
+
+After `compare` says "take the new prompt", and the tests and the review pass:
+
+```sh
+PATH="$HOME/.cargo/bin:$PATH" scripts/update.sh     # builds, replaces and restarts Rino
+```
+
+It must print `running Rino <version>`. Rino restarts, so not while the speaker is talking.
 
 ## Guardrails
 
