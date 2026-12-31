@@ -39,7 +39,7 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
@@ -54,6 +54,8 @@ state - are they done speaking? Look only at how the last sentence ends, not at 
 "done": everything else. When in doubt, "done".
 
 leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
+
+side - only for a message: the words, copied exactly, with which they ask for it to go in a side chat, a separate quick question beside the main conversation with the assistant. They may call it a side chat or "btw", which the recogniser may mishear, and both mean the same. Not again in leave_out, and not in text. If they are only talking about side chats, or don't mention one, null.
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
@@ -113,6 +115,9 @@ pub struct Reading {
     pub state: State,
     #[serde(default)]
     leave_out: Vec<String>,
+    /// The words that ask for a side chat.
+    #[serde(default)]
+    side: Option<String>,
     /// The number of the box that the speaker named, from 1.
     #[serde(rename = "box")]
     pub place: Option<usize>,
@@ -139,8 +144,27 @@ impl Reading {
     /// Whether some of the words were for Rino, maybe where to type. Closing words
     /// don't count.
     pub fn has_instruction(&self) -> bool {
-        let parts = self.leave_out.iter().filter(|p| !p.trim().is_empty());
+        let side = self.side();
+        let parts = self.leave_out.iter().map(|p| p.trim());
+        let parts = parts.filter(|p| !p.is_empty() && Some(*p) != side);
         parts.count() > usize::from(self.state == State::Send)
+    }
+
+    /// The words that ask for a side chat, if there are any.
+    fn side(&self) -> Option<&str> {
+        self.side
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// `message` as it is typed: coding agents answer it in a side chat after `/btw`.
+    pub fn typed(&self, said: &str) -> String {
+        let message = self.message(said);
+        if self.side().is_none() || message.is_empty() || message.starts_with("/btw") {
+            return message;
+        }
+        format!("/btw {message}")
     }
 
     /// `said` without the closing words at its end.
@@ -191,7 +215,12 @@ impl Reading {
     /// named words that weren't said.
     fn own_words(&self, said: &str) -> String {
         let mut rest = said.to_owned();
-        for part in self.leave_out.iter().filter(|p| !p.trim().is_empty()) {
+        let parts = self.leave_out.iter().map(String::as_str);
+        // The LLM may name them in both places.
+        let side = self
+            .side()
+            .filter(|s| !parts.clone().any(|p| p.contains(s)));
+        for part in parts.chain(side).filter(|p| !p.trim().is_empty()) {
             // The LLM may write a capital or the punctuation differently.
             let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
             let core = part.trim_matches(is_edge).to_ascii_lowercase();
@@ -203,7 +232,7 @@ impl Reading {
             };
             rest.replace_range(found, " ");
         }
-        if !self.leave_out.is_empty() {
+        if !self.leave_out.is_empty() || side.is_some() {
             rest = rest.trim_start_matches([' ', ',', ':', ';']).to_owned();
         }
         // Only a full stop, for example, is no message.
@@ -270,7 +299,7 @@ fn reading_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "what", "ending", "state", "leave_out", "box", "text", "begun"],
+        "required": ["kind", "what", "ending", "state", "leave_out", "side", "box", "text", "begun"],
         "properties": {
             "kind": {"enum": ["message", "open", "click", "write", "steps", "language", "hello"], "type": "string"},
             "what": {"type": ["string", "null"]},
@@ -278,6 +307,7 @@ fn reading_schema() -> Value {
             "ending": {"type": "string"},
             "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
             "leave_out": {"type": "array", "items": {"type": "string"}},
+            "side": {"type": ["string", "null"]},
             "box": {"type": ["integer", "null"]},
             "text": {"type": ["string", "null"]},
             "begun": {"type": ["string", "null"]},
@@ -464,6 +494,26 @@ mod tests {
     }
 
     #[test]
+    fn a_side_chat_starts_with_its_command() {
+        let said = "Okay, now in a side chat ask what is the meaning of this.";
+        let read = |fields: &str| reading_of(&format!(r#"{{"state":"done",{fields}}}"#)).unwrap();
+        let side = r#""side":"Okay, now in a side chat ask""#;
+        let reading = read(&format!(r#"{side},"text":"What is the meaning of this?""#));
+        assert_eq!(reading.typed(said), "/btw What is the meaning of this?");
+        // So it goes where the cursor is.
+        assert!(!reading.has_instruction());
+        let own = "/btw what is the meaning of this.";
+        assert_eq!(read(side).typed(said), own);
+        let twice = read(&format!(
+            r#"{side},"leave_out":["Okay, now in a side chat ask"]"#
+        ));
+        assert_eq!(twice.typed(said), own);
+        assert!(!twice.has_instruction());
+        assert_eq!(read(side).typed("Okay, now in a side chat ask"), "");
+        assert_eq!(read(r#""side":null"#).typed("Hi there"), "Hi there");
+    }
+
+    #[test]
     fn a_message_keeps_the_speakers_words() {
         let read = |s: &str| reading_of(s).unwrap();
         let said = "In the chat, fix, fix the bug.  Send this to the chat.";
@@ -479,6 +529,7 @@ mod tests {
                 state: State::Done,
                 text: None,
                 leave_out: vec![part.into()],
+                side: None,
                 place: None,
                 begun: None,
             };

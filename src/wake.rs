@@ -382,7 +382,7 @@ impl Check {
     /// What to type. `None` if the LLM failed, or left nothing over.
     fn exact(&self) -> Option<Exact> {
         let reading = self.reading.as_ref()?;
-        let text = reading.message(&self.heard);
+        let text = reading.typed(&self.heard);
         let place = reading.place.and_then(|n| n.checked_sub(1));
         (!text.is_empty()).then(|| Exact {
             text,

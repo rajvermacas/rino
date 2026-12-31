@@ -27,6 +27,9 @@ the cursor in a text box if it finds one. "In OpenCode, research electric cars" 
 the app if needed and types only the message. If you had begun a
 message before such a command, Rino keeps it until you go on or say "send it now".
 
+Say "in a side chat, ask what this means" or "btw, what does this mean", and Rino types
+`/btw what does this mean?`, which Claude Code and OpenCode answer in a side chat.
+
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 
