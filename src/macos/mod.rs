@@ -5,4 +5,5 @@ pub mod ax;
 pub mod hud;
 pub mod inject;
 pub mod settings;
+mod shortcut;
 pub mod window;

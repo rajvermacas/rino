@@ -14,7 +14,7 @@ chooses the window, pastes the text and presses Return, without waiting. Until i
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
-Rino's microphone off until you press **Unmute**. Text not yet sent
+Rino's microphone off until you press **Unmute**. Control-Option-M does the same from any app. Text not yet sent
 stays.
 
 Any other closing remark works too, such as "that's everything from my side" or "bhej do".

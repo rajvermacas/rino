@@ -1,7 +1,7 @@
 //! A floating panel with what has been said and what happens to it. It never becomes the active window, so showing or
 //! clicking it leaves the keyboard focus where it was.
 
-use super::settings;
+use super::{settings, shortcut};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
@@ -100,9 +100,7 @@ define_class!(
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSButton) {
             match sender.tag() {
-                MUTE => {
-                    MUTED.fetch_xor(true, Ordering::Relaxed);
-                }
+                MUTE => toggle_mute(),
                 SETTINGS => settings::open(),
                 QUIT => NSApplication::sharedApplication(self.mtm()).terminate(None),
                 COPY => {
@@ -147,6 +145,7 @@ pub fn run_app(key_name: String) {
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     settings::install(main, key_name);
+    shortcut::install();
     app.run();
 }
 
@@ -261,6 +260,11 @@ pub fn muted(text: String) {
 /// Does what the Mute button does.
 pub fn mute() {
     MUTED.store(true, Ordering::Relaxed);
+}
+
+/// Mutes Rino, or unmutes it.
+pub fn toggle_mute() {
+    MUTED.fetch_xor(true, Ordering::Relaxed);
 }
 
 /// Whether the user has muted Rino.
@@ -487,7 +491,8 @@ impl Panel {
                 let width = if matches!(tag, SETTINGS | QUIT) {
                     GEAR
                 } else {
-                    BUTTON
+                    // "Unmute" is a little longer than the others.
+                    button.fittingSize().width.max(BUTTON)
                 };
                 right -= width;
                 button.setFrame(rect(right, header - 1.0, width, HEADER));
