@@ -8,11 +8,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent,
-    NSFont, NSLineBreakMode, NSPanel, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSScreen, NSStatusWindowLevel, NSTextField,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSCellImagePosition, NSColor,
+    NSControlSize, NSEvent, NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSPanel,
+    NSPasteboard, NSPasteboardTypeString, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
+    NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
@@ -269,7 +269,20 @@ impl Panel {
         };
         button.setTag(tag);
         match tag {
-            SETTINGS => button.setToolTip(Some(&NSString::from_str("Settings"))),
+            SETTINGS => {
+                let name = NSString::from_str("Settings");
+                button.setToolTip(Some(&name));
+                // The "⚙" of the title is tiny, so it is only a fallback.
+                let gear = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str("gearshape.fill"),
+                    Some(&name),
+                );
+                let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, 0.0);
+                if let Some(gear) = gear.and_then(|g| g.imageWithSymbolConfiguration(&size)) {
+                    button.setImage(Some(&gear));
+                    button.setImagePosition(NSCellImagePosition::ImageOnly);
+                }
+            }
             QUIT => button.setToolTip(Some(&NSString::from_str("Quit Rino"))),
             _ => {}
         }
