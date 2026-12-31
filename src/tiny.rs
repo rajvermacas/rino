@@ -84,7 +84,11 @@ impl Tiny {
             return Ok(text);
         }
         let silence = [0.0; RATE / 2];
-        let text = self.transcribe_once(&[&silence, samples, &silence].concat(), language)?;
+        // Louder too, because a quiet word is easily missed.
+        let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        let gain = (0.3 / peak.max(0.001)).max(1.0);
+        let louder: Vec<f32> = samples.iter().map(|s| s * gain).collect();
+        let text = self.transcribe_once(&[&silence, &louder[..], &silence].concat(), language)?;
         if !text.is_empty() || settings::languages() != Languages::Both {
             return Ok(text);
         }

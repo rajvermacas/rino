@@ -60,6 +60,7 @@ pub struct Segmenter {
     silence_frames: usize,
     /// Anything shorter is taken for a noise.
     min_voiced: usize,
+    is_brief: bool,
     preroll_frames: usize,
     preroll: VecDeque<Vec<f32>>,
     speech: Option<Speech>,
@@ -87,6 +88,7 @@ impl Segmenter {
             threshold: config.threshold,
             silence_frames: frames(config.silence_ms).max(1),
             min_voiced: MIN_VOICED,
+            is_brief: false,
             preroll_frames: frames(config.preroll_ms),
             preroll: VecDeque::new(),
             speech: None,
@@ -96,6 +98,16 @@ impl Segmenter {
     /// Lets through a single short word, such as "two".
     pub fn expect_short_answer(&mut self) {
         self.min_voiced = 2;
+    }
+
+    /// Lets through every sound that may be speech. `is_brief` tells the doubtful ones.
+    pub fn hear_all(&mut self) {
+        self.min_voiced = 1;
+    }
+
+    /// Whether the last utterance was so short that it may have been a noise.
+    pub fn is_brief(&self) -> bool {
+        self.is_brief
     }
 
     /// Adds a frame. Returns the whole utterance once it has ended.
@@ -126,6 +138,7 @@ impl Segmenter {
             return None;
         }
         let speech = self.speech.take()?;
+        self.is_brief = speech.voiced < MIN_VOICED;
         (!speech.ignored && speech.voiced >= self.min_voiced).then_some(speech.audio)
     }
 

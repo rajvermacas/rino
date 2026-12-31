@@ -44,14 +44,14 @@ Answer only with JSON:
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
 The others are for you to do, on this Mac, now, when the words only make sense as using the Mac or the page in front. "open": bring up an app; what: its exact name in apps. "click": use one control of this window or page, whatever it does, such as moving on or starting something new. "write": make up a text or do a search in a box of this window; box: which one, always; what: "return" for a search or chat, "send" for a comment, reply or mail, which a button posts, "nothing" for a form or note. "steps": more than one of these, one after another, or a website to go to. "language": change the language you, the voice app Rino, listen for; what: "english", "hindi", "both" or null.
-"hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there, with nothing for the reader. Once they add anything for the reader, it is a message.
+"hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there or can hear them, with nothing for the reader. Once they add anything for the reader, it is a message.
 If the input has step true, it is one step of a request: never "steps".
 
 state - if they now stayed silent, what would they want?
 "send": they told you, in any words, to send it or that they are finished. This holds however the words before it end. It has to be said to you about this message, not be part of what the reader should do or know.
 "done": the reader could act on it or answer it as it stands.
 "open": complete sentences, but the point is still to come.
-"cut": the last thought clearly lacks its end, and the reader could not make sense of it. The message is then held back, so not for speech that is only garbled, clumsy or loosely put together.
+"cut": the last thought clearly lacks its end, and the reader could not make sense of it. The message is then held back, so not for speech that is only garbled, clumsy or loosely put together. Also when they end by telling you that they are still thinking, or to wait.
 
 leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
 
@@ -127,10 +127,10 @@ impl State {
     /// What to tell the speaker about it. Short, because it stands beside the buttons.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Cut => "Unfinished",
+            Self::Cut => "Incomplete",
             Self::Open => "Maybe more",
-            Self::Done => "Finished",
-            Self::Send => "You said send",
+            Self::Done => "Complete",
+            Self::Send => "Complete",
         }
     }
 }

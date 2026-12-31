@@ -338,11 +338,10 @@ impl Check {
             }
             .to_owned();
         };
-        if reading.message(&self.heard).is_empty() {
-            return "What shall I send?".to_owned();
-        }
-        let name = reading.state.name();
-        match reading.state {
+        let is_empty = reading.message(&self.heard).is_empty();
+        let state = if is_empty { State::Cut } else { reading.state };
+        let name = state.name();
+        match state {
             State::Cut => format!("{name} · go on"),
             State::Send => name.to_owned(),
             State::Open => format!("{name} · {} s", self.seconds_left(OPEN_SILENCE)),
@@ -613,6 +612,11 @@ impl<'a> Listener<'a> {
         let mut is_hex_dictating = false;
         // Whether Send was clicked before the LLM had read the message.
         let mut is_clicked = false;
+        // Whether `draft` is only one sound, so short that it may have been a noise.
+        let mut is_doubtful = false;
+        if reads {
+            self.segmenter.hear_all();
+        }
         // What the panel says of `check`. Empty once it says something else.
         let mut shown = String::new();
         hud::take_click();
@@ -725,6 +729,7 @@ impl<'a> Listener<'a> {
                             show(waiting.clone(), false, String::new());
                             continue;
                         }
+                        is_doubtful = draft.clips.is_empty() && self.segmenter.is_brief();
                         let may_ask = draft.clips.is_empty()
                             || check.as_ref().is_some_and(Check::is_undecided);
                         check =
@@ -801,7 +806,8 @@ impl<'a> Listener<'a> {
                     continue;
                 }
                 let check = now;
-                if is_read && check.is_only_closing() {
+                // A noise may start something harmless, but it is never sent.
+                if is_read && (is_doubtful || check.is_only_closing()) {
                     // No part of what comes next.
                     *draft = Draft::default();
                     is_clicked = false;
