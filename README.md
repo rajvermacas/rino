@@ -106,6 +106,8 @@ Rino also does things in the current window, without asking first:
 - "Create a new session" or "like this video" clicks that button.
 - "Search for sandals" or "comment great video" writes only that text into the right
   box, then presses Return or clicks the button that posts it.
+- "Open YouTube, search for jazz and play one of them" does one step after the other.
+  The LLM splits the request, and Rino stops at the first step that fails.
 - "Fix the login bug" is a message. It waits for "send it".
 
 This can delete, buy or post something if you say so, or if Rino misunderstands you.

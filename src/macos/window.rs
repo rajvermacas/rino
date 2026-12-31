@@ -1,7 +1,7 @@
 //! Running apps, their stacking order, and bringing a target to the front.
 
 use super::ax::{Element, Target};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use core_foundation::{
     base::{CFType, TCFType},
     dictionary::CFDictionary,
@@ -13,6 +13,7 @@ use core_graphics::window::{
     kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
 };
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use objc2_foundation::{NSString, NSURL};
 use std::{
     path::{Path, PathBuf},
     thread::sleep,
@@ -111,6 +112,33 @@ pub fn open(app: &Installed) -> Result<App> {
         }
     }
     bail!("{} didn't come to the front", app.name)
+}
+
+/// Goes to a website, in the browser in front or else the default one.
+pub fn open_site(address: &str) -> Result<()> {
+    let url = reqwest::Url::parse(address)?;
+    ensure!(
+        matches!(url.scheme(), "https" | "http") && url.has_host(),
+        "not a website: {address}"
+    );
+    let front = running_apps()
+        .into_iter()
+        .find(|a| Element::app(a.pid).flag("AXFrontmost") == Some(true));
+    let ns_url = NSURL::URLWithString(&NSString::from_str(url.as_str())).context("bad address")?;
+    let browsers = NSWorkspace::sharedWorkspace().URLsForApplicationsToOpenURL(&ns_url);
+    let is_browser = |app: &App| {
+        browsers.iter().any(|b| {
+            let file = b.lastPathComponent().map(|s| s.to_string());
+            file.is_some_and(|f| f.trim_end_matches(".app") == app.name)
+        })
+    };
+    let mut open = std::process::Command::new("/usr/bin/open");
+    if let Some(browser) = front.filter(is_browser) {
+        open.args(["-b", &browser.bundle_id]);
+    }
+    let status = open.arg(url.as_str()).status()?;
+    ensure!(status.success(), "couldn't open {address}");
+    Ok(())
 }
 
 /// Process IDs of on-screen windows, frontmost first.

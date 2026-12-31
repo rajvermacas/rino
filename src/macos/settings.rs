@@ -21,7 +21,7 @@ use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaul
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 386.0;
+const HEIGHT: f64 = 368.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -30,6 +30,15 @@ const LANGUAGES: [(&str, Languages); 3] = [
     ("English and Hindi", Languages::Both),
     ("English", Languages::Only(Language::English)),
     ("Hindi", Languages::Only(Language::Hindi)),
+];
+
+/// The versions of Jev on OpenRouter. The first is the default.
+const JEV_MODEL: &str = "JevModel";
+const JEV_MODELS: [(&str, &str); 4] = [
+    ("Jev Latest", "~typesafe/jev-latest"),
+    ("Jev 1.16", "typesafe/jev-1.16"),
+    ("Jev 1.14", "typesafe/jev-1.14"),
+    ("Jev 1.13", "typesafe/jev-1.13"),
 ];
 
 /// The LLMs that can write for the speaker. The first is the default.
@@ -82,6 +91,13 @@ define_class!(
         #[unsafe(method(chooseLanguage:))]
         fn choose_language_action(&self, sender: &NSPopUpButton) {
             save_choice(sender, LANGUAGE);
+        }
+
+        // SAFETY: the signature is that of an action method, which only the
+        // Jev menu sends.
+        #[unsafe(method(chooseJev:))]
+        fn choose_jev_action(&self, sender: &NSPopUpButton) {
+            save_choice(sender, JEV_MODEL);
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -174,6 +190,11 @@ fn item(
 /// The languages to listen for, from any thread.
 pub fn languages() -> Languages {
     chosen(LANGUAGE, &LANGUAGES)
+}
+
+/// OpenRouter's name for the Jev to ask, from any thread.
+pub fn jev_model() -> &'static str {
+    chosen(JEV_MODEL, &JEV_MODELS)
 }
 
 /// OpenCode's name for the LLM that writes, from any thread.
@@ -323,36 +344,44 @@ impl Settings {
         window.center();
 
         let inner = WIDTH - PAD * 2.0;
-        let keys = [key_field(main, 208.0), key_field(main, 74.0)];
+        let keys = [key_field(main, 184.0), key_field(main, 78.0)];
         let labels = [
-            heading(main, "Language", 348.0),
+            heading(main, "Language", 330.0),
             small_print(
                 main,
                 "If you only speak one, choosing it avoids mix-ups.",
-                318.0,
+                302.0,
             ),
-            heading(main, "OpenRouter API key", 270.0),
+            heading(main, "Jev model", 248.0),
             small_print(
                 main,
-                "For Jev, which decides what to do and where. Kept in the keychain.",
-                246.0,
+                "Decides what to do and where. Your OpenRouter key:",
+                216.0,
             ),
-            heading(main, "Writing model", 162.0),
+            heading(main, "Writing model", 142.0),
             small_print(
                 main,
                 "Writes text for boxes, such as a comment. Your OpenCode key:",
-                108.0,
+                110.0,
             ),
         ];
         let language = choice_menu(
             main,
             &target,
             sel!(chooseLanguage:),
-            343.0,
+            325.0,
             &LANGUAGES,
             languages(),
         );
-        let model = choice_menu(main, &target, sel!(chooseModel:), 157.0, &MODELS, model());
+        let jev = choice_menu(
+            main,
+            &target,
+            sel!(chooseJev:),
+            243.0,
+            &JEV_MODELS,
+            jev_model(),
+        );
+        let model = choice_menu(main, &target, sel!(chooseModel:), 137.0, &MODELS, model());
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setFrame(rect(PAD, 50.0, inner, 18.0));
@@ -377,6 +406,7 @@ impl Settings {
                 content.addSubview(label);
             }
             content.addSubview(&language);
+            content.addSubview(&jev);
             content.addSubview(&model);
             for key in &keys {
                 content.addSubview(key);

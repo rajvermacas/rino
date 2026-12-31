@@ -16,7 +16,7 @@ use crate::{
     run, sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
-    writer,
+    writer::{self, Step},
 };
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 /// Speech this long is checked before it ends. Without the start phrase the
 /// rest is never transcribed.
 const EARLY_CHECK: usize = RATE * 2;
+/// A little less than the microphone buffers.
+const KEPT_AUDIO: Duration = Duration::from_secs(9);
+/// How often a step is tried.
+const STEP_TRIES: usize = 3;
 const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
@@ -95,11 +99,36 @@ fn show(status: String, is_live: bool, text: String) {
     });
 }
 
+/// Waits until the window in front looks finished: a new title, or none for a while,
+/// that stays. `false` if the speaker clicks Cancel.
+async fn settle(before: Option<String>) -> bool {
+    let start = Instant::now();
+    let mut last = before.clone();
+    let mut since = start;
+    while start.elapsed() < Duration::from_secs(8) {
+        if hud::take_click() == Some(Click::Cancel) {
+            return false;
+        }
+        let title = ax::focus().map(|w| w.title());
+        if title != last {
+            last = title;
+            since = Instant::now();
+        }
+        let patience = if last == before { 2500 } else { 1200 };
+        if since.elapsed() > Duration::from_millis(patience) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    true
+}
+
 fn busy(status: &str, said: &str) {
     hud::show(View {
         status: status.into(),
         is_busy: true,
         text: said.into(),
+        cancel: "Stop",
         ..View::default()
     });
 }
@@ -165,6 +194,19 @@ fn ending(text: &str, config: &Config) -> Ending {
         return Ending::Mute(rest.to_owned());
     }
     Ending::None
+}
+
+/// What became of something said.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Done,
+    /// Nothing to do: it is a message.
+    Message,
+    Unfinished,
+    /// Only this is left, and it is a message.
+    Rest(String),
+    /// This step didn't work.
+    Stopped(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -271,6 +313,18 @@ impl<'a> Listener<'a> {
         Ok(None)
     }
 
+    /// Drops what the microphone picked up if Rino was busy for so long that only a part
+    /// of it was kept. Often that is a video. What was said during less is still heard.
+    fn forget_old_audio(&mut self, busy_since: Instant) -> Result<()> {
+        if busy_since.elapsed() < KEPT_AUDIO {
+            return Ok(());
+        }
+        self.input.mic.read()?;
+        self.input.audio.clear();
+        self.segmenter.ignore_current();
+        Ok(())
+    }
+
     pub fn is_hearing_speech(&self) -> bool {
         self.segmenter.current().is_some()
     }
@@ -341,6 +395,8 @@ impl<'a> Listener<'a> {
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
+        // Whether `draft` may still become a request once the speaker goes on.
+        let mut is_broken_off = false;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -416,13 +472,38 @@ impl<'a> Listener<'a> {
                         hud::mute();
                     }
                     Ending::None => {
-                        if draft.clips.is_empty()
-                            && self.carry_out(started_in.as_ref(), &text).await
-                        {
-                            show(waiting.clone(), false, String::new());
-                            continue;
+                        let mut text = text;
+                        if draft.clips.is_empty() || is_broken_off {
+                            let said = draft.text(&text);
+                            // "Send it" isn't part of what to do.
+                            let said = judge.and_then(|j| j.strip(&said)).unwrap_or(&said);
+                            let started = Instant::now();
+                            let outcome = self.carry_out(started_in.as_ref(), said).await;
+                            is_broken_off = outcome == Outcome::Unfinished;
+                            match outcome {
+                                Outcome::Message | Outcome::Unfinished => {}
+                                Outcome::Done | Outcome::Stopped(_) => {
+                                    self.forget_old_audio(started)?;
+                                    *draft = Draft::default();
+                                    if let Outcome::Stopped(step) = outcome {
+                                        tracing::warn!("stopped at {step:?}");
+                                        show("Couldn't do this:".into(), false, step);
+                                    } else {
+                                        show(waiting.clone(), false, String::new());
+                                    }
+                                    continue;
+                                }
+                                Outcome::Rest(rest) => {
+                                    self.forget_old_audio(started)?;
+                                    *draft = Draft::default();
+                                    *started_in = ax::focus();
+                                    draft.add(clip(rest), MAX_DRAFT_SECONDS);
+                                    show(waiting.clone(), false, draft.text(""));
+                                    continue;
+                                }
+                            }
                         }
-                        draft.add(clip(text), MAX_DRAFT_SECONDS);
+                        draft.add(clip(std::mem::take(&mut text)), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
                         let said = draft.text("");
                         if let Some(message) = judge.and_then(|j| j.strip(&said)) {
@@ -443,22 +524,78 @@ impl<'a> Listener<'a> {
         }
     }
 
-    /// Does what `said` asks. `false` if it is a message after all, or if it failed, so
-    /// that the words are kept.
-    async fn carry_out(&self, window: Option<&Focus>, said: &str) -> bool {
+    /// Does what `said` asks. If that fails, the words are kept as a message.
+    async fn carry_out(&self, window: Option<&Focus>, said: &str) -> Outcome {
         let jev = &self.config.jev;
         if said.is_empty() || !jev.enabled || jev.on_this_mac {
-            return false;
+            return Outcome::Message;
         }
-        self.try_to_carry_out(window, said)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("not done: {e:#}");
-                false
-            })
+        let outcome = self.try_to_carry_out(window, said, false).await;
+        outcome.unwrap_or_else(|e| {
+            tracing::warn!("not done: {e:#}");
+            Outcome::Message
+        })
     }
 
-    async fn try_to_carry_out(&self, window: Option<&Focus>, said: &str) -> Result<bool> {
+    /// Does several things in a row, and looks at the window again before each.
+    async fn take_steps(&self, app: &str, title: &str, said: &str) -> Result<Outcome> {
+        busy("Planning…", said);
+        let steps = writer::plan(&self.config.llm, app, title, said).await?;
+        tracing::info!("steps: {steps:?}");
+        let count = steps.len();
+        for (i, step) in steps.into_iter().enumerate() {
+            let before = ax::focus().map(|w| w.title());
+            let text = match &step {
+                Step::Site(address) => address.clone(),
+                Step::Do(what) => what.clone(),
+            };
+            busy(&format!("Step {} of {count}", i + 1), &text);
+            let result = match step {
+                Step::Site(address) => window::open_site(&address).map(|()| Outcome::Done),
+                Step::Do(what) => self.take_step(&what).await,
+            };
+            match result {
+                Ok(Outcome::Done) => {}
+                // Something to say in a chat, which waits for "send it".
+                Ok(Outcome::Message) if i + 1 == count => return Ok(Outcome::Rest(text)),
+                Ok(_) => return Ok(Outcome::Stopped(text)),
+                Err(e) => {
+                    tracing::warn!("step {}: {e:#}", i + 1);
+                    return Ok(Outcome::Stopped(text));
+                }
+            }
+            if i + 1 < count && !settle(before).await {
+                tracing::info!("steps cancelled");
+                return Ok(Outcome::Done);
+            }
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// A page may still be loading, so this tries again for a while.
+    async fn take_step(&self, what: &str) -> Result<Outcome> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let window = ax::focus();
+            // Boxed, because a step is carried out like a request of its own.
+            let outcome = Box::pin(self.try_to_carry_out(window.as_ref(), what, true)).await;
+            if tries == STEP_TRIES || matches!(outcome, Ok(Outcome::Done | Outcome::Message)) {
+                return outcome;
+            }
+            if let Err(e) = outcome {
+                tracing::info!("trying again: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+    }
+
+    async fn try_to_carry_out(
+        &self,
+        window: Option<&Focus>,
+        said: &str,
+        is_step: bool,
+    ) -> Result<Outcome> {
         let mut apps = window::installed_apps();
         let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
         let window = window.filter(|w| w.is_current());
@@ -474,11 +611,22 @@ impl<'a> Listener<'a> {
             picture: picture.as_ref(),
         };
         let command = Jev::new(&self.config.jev)?
-            .command(said, &names, &scene)
+            .command(said, is_step, &names, &scene)
             .await?;
+        let not_done = || {
+            if is_step {
+                Outcome::Stopped(said.to_owned())
+            } else {
+                Outcome::Message
+            }
+        };
+        let done = |is_done: bool| if is_done { Outcome::Done } else { not_done() };
         match (command, window) {
-            (Some(Command::Open(app)), _) => Ok(open(&apps.swap_remove(app))),
-            (Some(Command::Click), Some(window)) => self.click(window, said).await,
+            (Some(Command::Unfinished), _) => Ok(Outcome::Unfinished),
+            (Some(Command::Message), _) => Ok(Outcome::Message),
+            (Some(Command::Steps), _) => self.take_steps(app, &title, said).await,
+            (Some(Command::Open(app)), _) => Ok(done(open(&apps.swap_remove(app)))),
+            (Some(Command::Click), Some(window)) => Ok(done(self.click(window, said).await?)),
             (Some(Command::Write(id, after)), Some(window)) => {
                 let target = targets.iter().find(|t| t.info.id == id);
                 let target = target.context("the text box is gone")?;
@@ -497,9 +645,9 @@ impl<'a> Listener<'a> {
                         tracing::warn!("written, but not sent");
                     }
                 }
-                Ok(true)
+                Ok(Outcome::Done)
             }
-            _ => Ok(false),
+            _ => Ok(not_done()),
         }
     }
 

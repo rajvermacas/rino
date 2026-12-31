@@ -4,7 +4,7 @@
 use crate::{
     config::{Alias, Config, JevConfig},
     judge::Judge,
-    macos::screen::Picture,
+    macos::{screen::Picture, settings},
     phrases, setup,
 };
 use anyhow::{Context, Result, ensure};
@@ -149,6 +149,7 @@ pub struct Jev<'a> {
 /// Windows offered to Jev, most recent first.
 const MAX_OPTIONS: usize = 40;
 const NONE: &str = "none";
+const OPENROUTER: &str = "https://openrouter.ai/";
 const ALL: &str = "all";
 /// Apps offered besides, which are opened or brought to the front first.
 const APP_ID: &str = "app-";
@@ -230,7 +231,7 @@ impl<'a> Jev<'a> {
 
     async fn ask(&self, body: &Value) -> Result<Value> {
         let mut body = body.clone();
-        if self.config.url.starts_with("https://openrouter.ai/") {
+        if self.config.url.starts_with(OPENROUTER) {
             // Only providers that keep neither the question nor the answer.
             body["provider"] = json!({"zdr": true});
         }
@@ -308,8 +309,8 @@ impl<'a> Jev<'a> {
                 },
             },
         });
-        if !self.config.model.is_empty() {
-            body["model"] = self.config.model.as_str().into();
+        if !self.model().is_empty() {
+            body["model"] = self.model().into();
         }
         body
     }
@@ -348,6 +349,11 @@ pub enum Command {
     Click,
     /// Put a text into the box with this id.
     Write(String, After),
+    /// Do several things in a row, or go to a website.
+    Steps,
+    /// The speaker only paused, the rest is still to come.
+    Unfinished,
+    Message,
 }
 
 /// What follows once a text is in its box.
@@ -376,10 +382,19 @@ pub struct Scene<'a> {
 }
 
 impl Jev<'_> {
+    /// On OpenRouter it is chosen in the settings.
+    fn model(&self) -> &str {
+        if self.config.url.starts_with(OPENROUTER) {
+            settings::jev_model()
+        } else {
+            &self.config.model
+        }
+    }
+
     fn body(&self, state: Value, questions: Value, picture: Option<&Picture>) -> Value {
         let mut body = json!({"state": state, "questions": questions});
-        if !self.config.model.is_empty() {
-            body["model"] = self.config.model.as_str().into();
+        if !self.model().is_empty() {
+            body["model"] = self.model().into();
         }
         if let Some(picture) = picture {
             body["state"]["window"] = PICTURE.into();
@@ -390,10 +405,12 @@ impl Jev<'_> {
         body
     }
 
-    /// What `said` asks for, if it isn't a message.
+    /// What `said` asks for, or `None` if that isn't clear. If it `is_step`, it is one
+    /// complete thing to do.
     pub async fn command(
         &self,
         said: &str,
+        is_step: bool,
         apps: &[String],
         scene: &Scene<'_>,
     ) -> Result<Option<Command>> {
@@ -433,6 +450,27 @@ impl Jev<'_> {
                 },
             },
         });
+        if !is_step {
+            questions["kind"]["criteria"]["steps"] =
+                "To do two or more different actions one after \
+                another, or to go to a website that isn't open here: 'open Chrome, go to \
+                wikipedia.org and look up tigers', 'go to amazon.in', 'open the Reddit site', \
+                'start a new chat and ask how tides work', 'search for jazz and play the first \
+                one', 'Maps kholo aur cafe dhoondo'. Not a task for an assistant in a chat, editor \
+                or terminal: 'open the file and fix the bug', 'run the tests and commit'."
+                    .into();
+            questions["cut"] = json!({
+                "type": "choice",
+                "instructions": "The speaker made a pause. Are these words complete, or broken off?",
+                "criteria": {
+                    "complete": "Complete: something could be done with it, or it is a whole \
+                                 statement or question.",
+                    "cut": "Broken off in the middle, the most important words are still to come: \
+                            'search for...', 'can you go to...', 'open Safari and...', 'write a \
+                            comment that...'.",
+                },
+            });
+        }
         if !scene.boxes.is_empty() {
             let boxes: Map<String, Value> = scene
                 .boxes
@@ -562,6 +600,13 @@ fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Opt
         answers["box"]["choice"],
         answers["after"]["choice"]
     );
+    if !answers["cut"].is_null() {
+        let cut = Choice::deserialize(&answers["cut"])?;
+        if cut.choice == "cut" && cut.confidence >= 0.6 {
+            tracing::info!("broken off, {:.2}", cut.confidence);
+            return Ok(Some(Command::Unfinished));
+        }
+    }
     // Rather a message than a guess: that waits for the speaker to send it.
     if kind.confidence < 0.5 {
         return Ok(None);
@@ -571,6 +616,8 @@ fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Opt
             .filter(|&i| i < apps && app.confidence >= 0.5)
             .map(Command::Open),
         "click" => Some(Command::Click),
+        "steps" => Some(Command::Steps),
+        "message" => Some(Command::Message),
         "write" if !boxes.is_empty() => {
             let id = Choice::deserialize(&answers["box"])?.choice;
             let after = match Choice::deserialize(&answers["after"])?.choice.as_str() {
@@ -1132,7 +1179,16 @@ mod tests {
         assert_eq!(parse("write", 0.9, "box-0", &[]), None);
         assert_eq!(parse("open", 0.9, "", &[]), Some(Command::Open(1)));
         assert_eq!(parse("click", 0.9, "", &[]), Some(Command::Click));
-        assert_eq!(parse("message", 0.9, "", &[]), None);
+        assert_eq!(parse("message", 0.9, "", &[]), Some(Command::Message));
+        assert_eq!(parse("message", 0.4, "", &[]), None);
+        assert_eq!(parse("steps", 0.9, "", &[]), Some(Command::Steps));
+        let cut = json!({"answers": {
+            "app": {"choice": "none", "confidence": 0.9},
+            "kind": {"choice": "write", "confidence": 0.9},
+            "cut": {"choice": "cut", "confidence": 0.9},
+        }});
+        let unfinished = parse_command(&cut, 2, &[]).unwrap();
+        assert_eq!(unfinished, Some(Command::Unfinished));
     }
 
     #[test]

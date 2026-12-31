@@ -128,7 +128,8 @@ enabled = true
 on_this_mac = false
 # Any server with Jev's format. Must be https, or http on this Mac.
 url = "https://openrouter.ai/api/v1/decisions"
-model = "~typesafe/jev-latest"
+# For another url. On OpenRouter, the settings window has the choice of Jev model.
+model = ""
 # Name of the environment variable holding the API key; empty for none.
 api_key_env = "OPENROUTER_KEY"
 timeout_ms = 4000
