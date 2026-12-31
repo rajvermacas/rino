@@ -527,6 +527,41 @@ impl Jev<'_> {
             .and_then(|i| i.parse().ok());
         Ok(index.filter(|&i| i < controls.len()))
     }
+
+    /// Which of `boxes`, all in one window, the message `text` belongs in. For when none
+    /// has the cursor.
+    pub async fn box_for(&self, text: &str, boxes: &[&Candidate]) -> Result<Option<Decision>> {
+        let names: Map<String, Value> = boxes
+            .iter()
+            .map(|c| (c.id.clone(), c.option().into()))
+            .collect();
+        let questions = json!({"box": {
+            "type": "choice",
+            "instructions": "The user dictated this text in this window, without saying where it \
+                             goes. Which text box does it belong in? In a window with an AI \
+                             assistant, nearly everything is for the assistant.",
+            "criteria": names,
+        }});
+        let window = boxes
+            .first()
+            .map(|c| (&c.app_name, &c.window_title))
+            .unzip();
+        let state = json!({"app": window.0, "window_title": window.1, "dictation": text});
+        let reply = self.ask(&self.body(state, questions)).await?;
+        let choice = Choice::deserialize(&reply["answers"]["box"])?;
+        tracing::info!(
+            "box without a cursor: {} {:.2}",
+            choice.choice,
+            choice.confidence
+        );
+        let is_known = boxes.iter().any(|c| c.id == choice.choice);
+        Ok(is_known.then_some(Decision {
+            target_id: choice.choice,
+            confidence: choice.confidence,
+            reason: "where the message belongs".into(),
+            message: None,
+        }))
+    }
 }
 
 fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Option<Command>> {

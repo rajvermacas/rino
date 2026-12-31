@@ -320,7 +320,7 @@ impl App {
             let names: Vec<_> = apps.iter().map(|a| a.name.clone()).collect();
             candidates.extend(router::app_choices(&names));
         }
-        let decision = {
+        let mut decision = {
             let deciding = router::decide(
                 &self.config,
                 self.judge.as_ref(),
@@ -390,6 +390,17 @@ impl App {
             }
         }
 
+        // Without a cursor in any of several boxes, the message shows which one it is for.
+        let boxes: Vec<_> = targets.iter().map(|t| &t.info).collect();
+        let has_choice = boxes.len() > 1 && !boxes.iter().any(|c| c.is_focused);
+        let jev = &self.config.jev;
+        if decision.is_none() && has_choice && !message.ask && jev.enabled && !jev.on_this_mac {
+            let chosen = router::Jev::new(jev)?.box_for(&message.text, &boxes).await;
+            decision = chosen.unwrap_or_else(|e| {
+                tracing::warn!("Jev: {e:#}");
+                None
+            });
+        }
         if targets.is_empty() {
             // Nowhere to type in this window, so ask for another.
             targets = ax::scrape();

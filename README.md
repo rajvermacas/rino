@@ -98,7 +98,8 @@ does all the listening and writing.
 Rino understands English and Hindi. If you speak only one, choose it under **Language**
 in the settings.
 
-A message goes to the text box where you began speaking. To use another box of that
+A message goes to the text box where you began speaking. If the cursor is in none, Jev
+chooses the box that the message fits. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 
 Rino also does things in the current window, without asking first:
