@@ -61,31 +61,7 @@ box - the box they tell you to use, if they do; otherwise null for a message. A 
 
 text - for a message, unless its state is "cut": what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters; same meaning, nothing added, answered or lost. Otherwise null.
 
-begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null.
-
-Examples of state, to show where the line is:
-- "There are two things to check. First" -> cut
-- "I want to open the file and" -> cut
-- "Hold on, let me think." -> cut
-- "Apart from the model, is there any?" -> cut
-- "Or do we just send this current?" -> cut
-- "I wanted to mention" -> cut
-- "Mujhe yeh samajhna hai ki" -> cut
-- "The plan is the following." -> open
-- "I have two things to say." -> open
-- "Let me walk you through the problem." -> open
-- "I have two points. The first is about the build." -> open
-- "Wait, I want to add something." -> open
-- "The build failed because the key was missing." -> done
-- "Check the logs and tell me what failed." -> done
-- "Send the summary to the client." -> done
-- "I wanted to ask something, but anyway, let's move on." -> done
-- "Wait, I mean the other file." -> done
-- "I think... Metamus Ember is working better." -> done
-- "Yeh file check karo aur batao kya galat hai." -> done
-- "Fix the login bug. Send this message." -> send
-- "The prompt is completed." -> send
-When the last words clearly dangle (an article, a preposition, a conjunction, an ordinal, a verb such as "want to" or "mention", "because", "for example", "and then"), it is "cut", not "open" and not "done". This holds even when the last words end with a question mark. A grammatically whole sentence is not "cut" just because it ends in one of those words: "What is this for?" -> done. Ellipses, misheard words and repeated or broken earlier sentences do not make a whole last sentence "cut". A whole sentence that only announces what the speaker is about to tell, explain or ask is "open", not "done"; so is a numbered list or set of points they have announced but not finished. Saying that this prompt or message is finished, or telling you to send it, is "send", not "done"; a remark about another document or thing being final or finished is "done"."#;
+begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
