@@ -35,6 +35,7 @@ pub struct Config {
     pub aliases: BTreeMap<String, Alias>,
     apps: BTreeMap<String, AppDelays>,
     pub jev: JevConfig,
+    pub llm: LlmConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -66,6 +67,15 @@ pub struct Alias {
 struct AppDelays {
     restore_clipboard_delay_ms: Option<u64>,
     submit_delay_ms: Option<u64>,
+}
+
+/// Writes what goes into a text box when the speaker asks for that.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlmConfig {
+    pub url: String,
+    pub api_key_env: String,
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

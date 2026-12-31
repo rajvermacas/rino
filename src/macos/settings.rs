@@ -21,7 +21,7 @@ use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaul
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 252.0;
+const HEIGHT: f64 = 386.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -32,13 +32,22 @@ const LANGUAGES: [(&str, Languages); 3] = [
     ("Hindi", Languages::Only(Language::Hindi)),
 ];
 
-/// The name of the API key, once the config is known.
-static KEY_NAME: OnceLock<String> = OnceLock::new();
+/// The LLMs that can write for the speaker. The first is the default.
+const MODEL: &str = "WritingModel";
+const MODELS: [(&str, &str); 4] = [
+    ("DeepSeek V4.1 Flash", "deepseek-v4.1-flash"),
+    ("Muse Ember 1.1", "muse-ember-1.1"),
+    ("GLM 5.3 Flash", "glm-5.3-flash"),
+    ("Hy4 Flash (slow)", "hy4-flash"),
+];
+
+/// The names of the API keys, once the config is known: for Jev and for the LLM.
+static KEY_NAMES: OnceLock<[String; 2]> = OnceLock::new();
 
 struct Settings {
     window: Retained<NSWindow>,
-    /// Shows the saved key, masked, until another is typed over it.
-    key: Retained<NSTextField>,
+    /// Show the saved keys, masked, until others are typed over them.
+    keys: [Retained<NSTextField>; 2],
     status: Retained<NSTextField>,
     /// Buttons and menus do not keep their target alive.
     _target: Retained<Actions>,
@@ -72,21 +81,21 @@ define_class!(
         // language menu sends.
         #[unsafe(method(chooseLanguage:))]
         fn choose_language_action(&self, sender: &NSPopUpButton) {
-            if let Some(title) = sender.titleOfSelectedItem() {
-                // SAFETY: a string is a property list object.
-                unsafe {
-                    NSUserDefaults::standardUserDefaults()
-                        .setObject_forKey(Some(&title), &NSString::from_str(LANGUAGE));
-                }
-                tracing::info!("language: {title}");
-            }
+            save_choice(sender, LANGUAGE);
+        }
+
+        // SAFETY: the signature is that of an action method, which only the
+        // model menu sends.
+        #[unsafe(method(chooseModel:))]
+        fn choose_model_action(&self, sender: &NSPopUpButton) {
+            save_choice(sender, MODEL);
         }
     }
 );
 
 /// Adds the menu bar icon. Call once, before the AppKit loop runs.
-pub fn install(main: MainThreadMarker, key_name: String) {
-    let _ = KEY_NAME.set(key_name);
+pub fn install(main: MainThreadMarker, key_names: [String; 2]) {
+    let _ = KEY_NAMES.set(key_names);
     // SAFETY: NSObject's plain initialiser.
     let target: Retained<Actions> = unsafe { msg_send![Actions::alloc(main), init] };
 
@@ -164,12 +173,78 @@ fn item(
 
 /// The languages to listen for, from any thread.
 pub fn languages() -> Languages {
-    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(LANGUAGE));
+    chosen(LANGUAGE, &LANGUAGES)
+}
+
+/// OpenCode's name for the LLM that writes, from any thread.
+pub fn model() -> &'static str {
+    chosen(MODEL, &MODELS)
+}
+
+/// The saved choice, or else the first.
+fn chosen<T: Copy>(setting: &str, choices: &[(&str, T)]) -> T {
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(setting));
     let saved = saved.map(|s| s.to_string()).unwrap_or_default();
-    LANGUAGES
-        .into_iter()
-        .find(|(name, _)| *name == saved)
-        .map_or(Languages::Both, |(_, languages)| languages)
+    let choice = choices.iter().find(|(name, _)| *name == saved);
+    choice.unwrap_or(&choices[0]).1
+}
+
+fn save_choice(menu: &NSPopUpButton, setting: &str) {
+    if let Some(title) = menu.titleOfSelectedItem() {
+        // SAFETY: a string is a property list object.
+        unsafe {
+            NSUserDefaults::standardUserDefaults()
+                .setObject_forKey(Some(&title), &NSString::from_str(setting));
+        }
+        tracing::info!("{setting}: {title}");
+    }
+}
+
+/// A menu at `y` that saves with `action`.
+fn choice_menu<T: Copy + PartialEq>(
+    main: MainThreadMarker,
+    target: &Actions,
+    action: Sel,
+    y: f64,
+    choices: &[(&str, T)],
+    current: T,
+) -> Retained<NSPopUpButton> {
+    let frame = rect(WIDTH - PAD - 200.0, y, 200.0, 26.0);
+    let menu = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(main), frame, false);
+    for (name, choice) in choices {
+        menu.addItemWithTitle(&NSString::from_str(name));
+        if *choice == current {
+            menu.selectItemWithTitle(&NSString::from_str(name));
+        }
+    }
+    // SAFETY: the target implements the action and is kept in `Settings`.
+    unsafe {
+        menu.setTarget(Some(target.as_ref()));
+        menu.setAction(Some(action));
+    }
+    menu
+}
+
+fn heading(main: MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), main);
+    label.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+    label.setFrame(rect(PAD, y, 180.0, 18.0));
+    label
+}
+
+fn small_print(main: MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(text), main);
+    label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.setFrame(rect(PAD, y, WIDTH - PAD * 2.0, 18.0));
+    label
+}
+
+fn key_field(main: MainThreadMarker, y: f64) -> Retained<NSTextField> {
+    let field = NSTextField::textFieldWithString(&NSString::new(), main);
+    field.setPlaceholderString(Some(&NSString::from_str("Paste your key here")));
+    field.setFrame(rect(PAD, y, WIDTH - PAD * 2.0, 24.0));
+    field
 }
 
 /// Opens the settings window, from any thread.
@@ -181,7 +256,7 @@ pub fn open() {
                 #[allow(deprecated)]
                 NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
                 settings.window.makeKeyAndOrderFront(None);
-                settings.show_key();
+                settings.show_keys();
             }
         });
     });
@@ -189,27 +264,32 @@ pub fn open() {
 
 fn save() {
     SETTINGS.with_borrow(|settings| {
-        let (Some(settings), Some(name)) = (settings, KEY_NAME.get()) else {
+        let (Some(settings), Some(names)) = (settings, KEY_NAMES.get()) else {
             return;
         };
-        let typed = settings.key.stringValue().to_string();
-        let typed = typed.trim();
-        let is_unchanged = setup::api_key(name).is_some_and(|key| masked(&key) == typed);
-        let saved = if is_unchanged {
-            Ok(())
-        } else if typed.contains('*') {
-            Err(anyhow!("replace the whole key, not part of it"))
-        } else {
-            setup::save_api_key(name, typed)
-        };
+        let saved = names
+            .iter()
+            .zip(&settings.keys)
+            .try_for_each(|(name, field)| save_key(name, field.stringValue().to_string().trim()));
         match saved {
             Ok(()) => {
-                settings.show_key();
+                settings.show_keys();
                 settings.say("Saved.", &NSColor::secondaryLabelColor());
             }
             Err(e) => settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor()),
         }
     });
+}
+
+fn save_key(name: &str, typed: &str) -> anyhow::Result<()> {
+    // An empty field for a key that was never set is fine.
+    if setup::api_key(name).map_or(String::new(), |key| masked(&key)) == typed {
+        return Ok(());
+    }
+    if typed.contains('*') {
+        return Err(anyhow!("replace the whole key, not part of it"));
+    }
+    setup::save_api_key(name, typed)
 }
 
 /// From the app's Info.plist, where `scripts/bundle.sh` puts it.
@@ -243,47 +323,36 @@ impl Settings {
         window.center();
 
         let inner = WIDTH - PAD * 2.0;
-        let language = NSTextField::labelWithString(&NSString::from_str("Language"), main);
-        language.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-        language.setFrame(rect(PAD, 214.0, 100.0, 18.0));
-        let menu = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(main),
-            rect(WIDTH - PAD - 200.0, 209.0, 200.0, 26.0),
-            false,
-        );
-        for (name, languages) in LANGUAGES {
-            menu.addItemWithTitle(&NSString::from_str(name));
-            if languages == self::languages() {
-                menu.selectItemWithTitle(&NSString::from_str(name));
-            }
-        }
-        // SAFETY: the target implements the action and is kept in `Settings`.
-        unsafe {
-            menu.setTarget(Some(target.as_ref()));
-            menu.setAction(Some(sel!(chooseLanguage:)));
-        }
-        let hint = NSTextField::labelWithString(
-            &NSString::from_str("If you only speak one, choosing it avoids mix-ups."),
-            main,
-        );
-        hint.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        hint.setFrame(rect(PAD, 184.0, inner, 18.0));
-        let title = NSTextField::labelWithString(&NSString::from_str("OpenRouter API key"), main);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-        title.setFrame(rect(PAD, 136.0, inner, 18.0));
-        let note = NSTextField::wrappingLabelWithString(
-            &NSString::from_str(
-                "Rino uses it to pick the right window. It is kept in your Mac's keychain.",
+        let keys = [key_field(main, 208.0), key_field(main, 74.0)];
+        let labels = [
+            heading(main, "Language", 348.0),
+            small_print(
+                main,
+                "If you only speak one, choosing it avoids mix-ups.",
+                318.0,
             ),
+            heading(main, "OpenRouter API key", 270.0),
+            small_print(
+                main,
+                "For Jev, which decides what you want and where. Kept in your Mac's keychain.",
+                246.0,
+            ),
+            heading(main, "Writing model", 162.0),
+            small_print(
+                main,
+                "Writes the text when you say “comment great video”. Uses your OpenCode key:",
+                108.0,
+            ),
+        ];
+        let language = choice_menu(
             main,
+            &target,
+            sel!(chooseLanguage:),
+            343.0,
+            &LANGUAGES,
+            languages(),
         );
-        note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        note.setFrame(rect(PAD, 112.0, inner, 18.0));
-        let key = NSTextField::textFieldWithString(&NSString::new(), main);
-        key.setPlaceholderString(Some(&NSString::from_str("Paste your key here")));
-        key.setFrame(rect(PAD, 74.0, inner, 24.0));
+        let model = choice_menu(main, &target, sel!(chooseModel:), 157.0, &MODELS, model());
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setFrame(rect(PAD, 50.0, inner, 18.0));
@@ -304,32 +373,35 @@ impl Settings {
         version.setFrame(rect(PAD, 18.0, 240.0, 16.0));
         button.setFrame(rect(WIDTH - PAD - 80.0, 12.0, 80.0, 32.0));
         if let Some(content) = window.contentView() {
+            for label in &labels {
+                content.addSubview(label);
+            }
             content.addSubview(&language);
-            content.addSubview(&menu);
-            content.addSubview(&hint);
-            content.addSubview(&title);
-            content.addSubview(&note);
-            content.addSubview(&key);
+            content.addSubview(&model);
+            for key in &keys {
+                content.addSubview(key);
+            }
             content.addSubview(&status);
             content.addSubview(&button);
             content.addSubview(&version);
         }
         Self {
             window,
-            key,
+            keys,
             status,
             _target: target,
             _icon: icon,
         }
     }
 
-    fn show_key(&self) {
-        let saved = KEY_NAME.get().and_then(|name| setup::api_key(name));
-        let text = saved.map_or(String::new(), |key| masked(&key));
-        self.key.setStringValue(&NSString::from_str(&text));
+    fn show_keys(&self) {
+        for (name, field) in KEY_NAMES.get().into_iter().flatten().zip(&self.keys) {
+            let text = setup::api_key(name).map_or(String::new(), |key| masked(&key));
+            field.setStringValue(&NSString::from_str(&text));
+        }
         // All selected, so that pasting replaces it.
         // SAFETY: any sender is allowed, and none is given.
-        unsafe { self.key.selectText(None) };
+        unsafe { self.keys[0].selectText(None) };
         self.say("", &NSColor::secondaryLabelColor());
     }
 

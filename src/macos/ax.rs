@@ -338,6 +338,10 @@ impl Focus {
         focus().is_some_and(|now| now.window == self.window)
     }
 
+    pub fn title(&self) -> String {
+        self.window.text("AXTitle").unwrap_or_default()
+    }
+
     pub fn app_name(&self) -> &str {
         &self.app.name
     }

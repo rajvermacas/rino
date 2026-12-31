@@ -315,9 +315,6 @@ impl<'a> Jev<'a> {
     }
 }
 
-/// Apps are matched by name only for sentences this short.
-const MAX_COMMAND_WORDS: usize = 12;
-const SHORT_COMMAND_WORDS: usize = 8;
 /// What a request calls the picture of the window.
 const PICTURE: &str = "window_picture";
 
@@ -342,64 +339,24 @@ fn app_index(choice: &str) -> Option<usize> {
     choice.strip_prefix('a')?.parse().ok()
 }
 
-/// Whether `said` may be a command: short, or to open one of `apps`. This model often
-/// takes a message for a command, so `Jev::command` has to confirm it. It keeps most of
-/// what is dictated from being sent for that.
-pub fn may_be_command(judge: &Judge, said: &str, apps: &[String]) -> bool {
-    let words = said.split_whitespace().count();
-    if words > MAX_COMMAND_WORDS {
-        return false;
-    }
-    // It doesn't recognise names in Hindi spelling, such as "opan saphari".
-    if words <= SHORT_COMMAND_WORDS {
-        return true;
-    }
-    let state = json!({"said": said});
-    let answer = |question: Value| {
-        let mut answers = judge.ask(&state, &json!({"q": question}), LOCAL_PATIENCE)?;
-        Some(answers["q"].take())
-    };
-    let Some(app) = answer(which_app(apps))
-        .and_then(|a| app_index(a["choice"].as_str()?))
-        .and_then(|i| apps.get(i))
-    else {
-        return false;
-    };
-    let is_command = json!({
-        "type": "choice",
-        "instructions": "What does the speaker want?",
-        "criteria": {
-            "open": format!(
-                "Only to have {app} on the screen now: 'open {app}', 'go to {app}', 'navigate \
-                 to {app}', 'take me to {app}', '{app} kholo'."
-            ),
-            "message": format!(
-                "Anything else: a task with more steps, such as 'open {app} and check the \
-                 page', a question or a fact about {app}, such as '{app} is slow', or a rule, \
-                 such as 'when I say open {app}, it should open'."
-            ),
-        },
-    });
-    answer(is_command)
-        .and_then(|a| a["probabilities"]["open"].as_f64())
-        .is_some_and(|p| p >= 0.45)
-}
-
 /// What a sentence asks Rino to do, if it isn't a message.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
     /// Open one of the apps.
     Open(usize),
     /// Click something in the window in front.
     Click,
+    /// Put a text into the box with this id.
+    Write(String, After),
 }
 
-/// Where to click.
-#[derive(Debug, PartialEq)]
-pub struct Click {
-    pub place: Place,
-    /// If not, the speaker should be asked.
-    pub is_sure: bool,
+/// What follows once a text is in its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Return,
+    /// Click the button that posts or sends it.
+    Send,
+    Nothing,
 }
 
 #[derive(Debug, PartialEq)]
@@ -407,6 +364,15 @@ pub enum Place {
     Control(usize),
     /// Fractions of the picture's width and height.
     Spot(f64, f64),
+}
+
+/// The window that the speaker is in.
+#[derive(Default)]
+pub struct Scene<'a> {
+    pub app: &'a str,
+    pub title: &'a str,
+    pub boxes: Vec<&'a Candidate>,
+    pub picture: Option<&'a Picture>,
 }
 
 impl Jev<'_> {
@@ -424,65 +390,93 @@ impl Jev<'_> {
         body
     }
 
-    /// What `said` asks for, if it is nothing but a command.
-    pub async fn command(&self, said: &str, apps: &[String]) -> Result<Option<Command>> {
-        let questions = json!({
+    /// What `said` asks for, if it isn't a message.
+    pub async fn command(
+        &self,
+        said: &str,
+        apps: &[String],
+        scene: &Scene<'_>,
+    ) -> Result<Option<Command>> {
+        let names: Vec<_> = scene
+            .boxes
+            .iter()
+            .map(|c| &c.ax_label_or_placeholder)
+            .collect();
+        let mut questions = json!({
             "app": which_app(apps),
             "kind": {
                 "type": "choice",
-                "instructions": "Someone speaks to a voice app that types what they say into the \
-                                 window in front. It can also open apps and click in that \
-                                 window. What is this sentence?",
+                "instructions": "Someone speaks to a voice app while they are in this window. What \
+                                 do they want it to do?",
                 "criteria": {
-                    "open": "A command that only asks to open, show or go to one app now, \
-                             however the app's name is spelled, also when the name itself \
-                             holds a word like 'open' or 'code': 'open Safari', 'navigate to \
-                             Chrome', 'navigate to Open Code', 'go to text edit', 'switch \
-                             back to VS Code', 'take me to Notes', 'Brave kholo'.",
-                    "click": "A command that only asks to click one thing in the window in \
-                              front now, such as a button, tab, menu or list entry: 'create a \
-                              new session', 'start a new chat', 'search my chats', 'go to \
-                              settings', 'open the chat about invoices', 'close the sidebar', \
-                              'nayi chat kholo'.",
-                    "message": "Text to type: a task for a person or an assistant, such as 'fix \
-                                the login page', 'open Safari and check the login page', 'open \
-                                the settings file', 'add a button that opens Maps', 'create a \
-                                new table for users' or 'run the tests', a question, a fact, \
-                                such as 'I opened Chrome', or a rule.",
+                    "open": "To only open, show or go to an app of this computer, however its \
+                             name is spelled, also when the name itself holds a word like 'open' \
+                             or 'code': 'open Safari', 'navigate to Open Code', 'switch back to \
+                             VS Code', 'take me to Notes', 'Brave kholo'.",
+                    "click": "To click one button, link or tab of this window: 'start a new \
+                              document', 'nayi chat kholo', 'go to my orders', 'mute the video', \
+                              'close the panel'.",
+                    "write": "To put only a part of the words, or what they describe, into one of \
+                              the text boxes. The rest says what to do or which box: 'look for a \
+                              blue lamp' in a shop, 'answer that we agree' in a mail, 'the \
+                              postcode is 4021' in a form, 'let him know I called' in a chat \
+                              with a person, 'usse kaho theek hai'.",
+                    "message": "To type all the words exactly as they are. In a chat with an AI \
+                                assistant, a code editor or a terminal nearly everything is \
+                                this, also requests to look up, write, answer or comment on \
+                                something, because the assistant is to do it: 'look for the \
+                                cause of the crash', 'write a letter to my bank', 'review this \
+                                text'. In a chat with a person it is what they say to that \
+                                person: 'are you home?'. Also everything that only talks about \
+                                using an app, as a question, a report or an example: 'if I say \
+                                look for a lamp, it should find lamps', 'I opened Chrome'.",
                 },
             },
         });
+        if !scene.boxes.is_empty() {
+            let boxes: Map<String, Value> = scene
+                .boxes
+                .iter()
+                .map(|c| (c.id.clone(), c.option().into()))
+                .collect();
+            questions["box"] = json!({
+                "type": "choice",
+                "instructions": "If something is to be written: into which text box?",
+                "criteria": boxes,
+            });
+            questions["after"] = json!({
+                "type": "choice",
+                "instructions": "If something is to be written: what has to happen after it is in \
+                                 the box?",
+                "criteria": {
+                    "return": "Press Return: it is a search, or a chat message to a person.",
+                    "send": "Click a button that posts or sends it: a comment, a reply or a mail.",
+                    "nothing": "Nothing: it is a field of a form, a subject, a note or a \
+                                document, and more may follow.",
+                },
+            });
+        }
+        let state = json!({
+            "app": scene.app,
+            "window_title": scene.title,
+            "text_boxes": names,
+            "speech": said,
+        });
         let reply = self
-            .ask(&self.body(json!({"said": said}), questions, None))
+            .ask(&self.body(state, questions, scene.picture))
             .await?;
-        let app = Choice::deserialize(&reply["answers"]["app"])?;
-        let kind = Choice::deserialize(&reply["answers"]["kind"])?;
-        tracing::info!(
-            "a command? {} {:.2}, {:.2}",
-            kind.choice,
-            kind.confidence,
-            app.confidence
-        );
-        let open = app_index(&app.choice)
-            .filter(|&i| i < apps.len() && app.confidence >= 0.5)
-            .map(Command::Open);
-        Ok(match kind.choice.as_str() {
-            _ if kind.confidence < 0.6 => None,
-            "open" => open,
-            "click" => Some(Command::Click),
-            _ => None,
-        })
+        parse_command(&reply, apps.len(), &scene.boxes)
     }
 
     /// What to click in a window of `app` to do what `said` asks. A spot in the picture
-    /// is only for windows that don't name their `controls`, and never sure.
+    /// is only for windows that don't name their `controls`.
     pub async fn click(
         &self,
         said: &str,
         app: &str,
         controls: &[String],
         picture: Option<&Picture>,
-    ) -> Result<Option<Click>> {
+    ) -> Result<Option<Place>> {
         let state = json!({"app": app, "speech": said});
         if controls.is_empty() {
             if picture.is_none() {
@@ -496,10 +490,7 @@ impl Jev<'_> {
             let spot = &reply["answers"]["spot"]["box"];
             let middle = |a: &str, b: &str| Some((spot[a].as_f64()? + spot[b].as_f64()?) / 2.0);
             let place = middle("left", "right").zip(middle("top", "bottom"));
-            return Ok(place.map(|(x, y)| Click {
-                place: Place::Spot(x, y),
-                is_sure: false,
-            }));
+            return Ok(place.map(|(x, y)| Place::Spot(x, y)));
         }
         let mut names: Map<String, Value> = controls
             .iter()
@@ -510,26 +501,19 @@ impl Jev<'_> {
             NONE.into(),
             "None: it is a message to type, or nothing here does it".into(),
         );
-        let questions = json!({
-            "control": {
-                "type": "choice",
-                "instructions": "Which control of the window would do what the speaker asks?",
-                "criteria": names,
-            },
-            "risk": {
-                "type": "choice",
-                "instructions": "Could doing what the speaker asks be hard to undo?",
-                "criteria": {
-                    "safe": "No, it only shows, opens, closes, searches or starts something: \
-                             'create a new session', 'go to settings', 'hide the sidebar'.",
-                    "risky": "Yes, it deletes, sends, publishes, buys, accepts or signs out: \
-                              'delete this chat', 'submit the form', 'place the order', 'merge \
-                              it', 'log out'.",
-                },
-            },
-        });
+        let questions = json!({"control": {
+            "type": "choice",
+            "instructions": "Which control of the window would do what the speaker asks?",
+            "criteria": names,
+        }});
         let reply = self.ask(&self.body(state, questions, picture)).await?;
-        parse_click(&reply, controls.len(), self.config.min_confidence)
+        let control = Choice::deserialize(&reply["answers"]["control"])?;
+        tracing::info!("click? {} {:.2}", control.choice, control.confidence);
+        let index = control
+            .choice
+            .strip_prefix('c')
+            .and_then(|i| i.parse().ok());
+        Ok(index.filter(|&i| i < controls.len()).map(Place::Control))
     }
 
     /// Which of `boxes` the message `text` belongs in, by the look of the window. For
@@ -566,25 +550,41 @@ impl Jev<'_> {
     }
 }
 
-fn parse_click(reply: &Value, controls: usize, min_confidence: f64) -> Result<Option<Click>> {
-    let control = Choice::deserialize(&reply["answers"]["control"])?;
-    let risk = Choice::deserialize(&reply["answers"]["risk"])?;
+fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Option<Command>> {
+    let answers = &reply["answers"];
+    let app = Choice::deserialize(&answers["app"])?;
+    let kind = Choice::deserialize(&answers["kind"])?;
     tracing::info!(
-        "click? {} {:.2}, {} {:.2}",
-        control.choice,
-        control.confidence,
-        risk.choice,
-        risk.confidence
+        "a command? {} {:.2}, app {:.2}, box {}, then {}",
+        kind.choice,
+        kind.confidence,
+        app.confidence,
+        answers["box"]["choice"],
+        answers["after"]["choice"]
     );
-    let index = control
-        .choice
-        .strip_prefix('c')
-        .and_then(|i| i.parse().ok());
-    let is_safe = risk.choice == "safe" && risk.confidence >= 0.6;
-    Ok(index.filter(|&i| i < controls).map(|i| Click {
-        place: Place::Control(i),
-        is_sure: is_safe && control.confidence >= min_confidence,
-    }))
+    // Rather a message than a guess: that waits for the speaker to send it.
+    if kind.confidence < 0.5 {
+        return Ok(None);
+    }
+    Ok(match kind.choice.as_str() {
+        "open" => app_index(&app.choice)
+            .filter(|&i| i < apps && app.confidence >= 0.5)
+            .map(Command::Open),
+        "click" => Some(Command::Click),
+        "write" if !boxes.is_empty() => {
+            let id = Choice::deserialize(&answers["box"])?.choice;
+            let after = match Choice::deserialize(&answers["after"])?.choice.as_str() {
+                "return" => After::Return,
+                "send" => After::Send,
+                _ => After::Nothing,
+            };
+            boxes
+                .iter()
+                .any(|c| c.id == id)
+                .then_some(Command::Write(id, after))
+        }
+        _ => None,
+    })
 }
 
 impl Router for Jev<'_> {
@@ -1114,19 +1114,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_safe_clear_click_is_sure() {
-        let parse = |control: &str, sure: f64, risk: &str| {
+    fn a_command_needs_a_clear_kind_and_a_known_place() {
+        let one = candidate("box-0", "b", "Shop");
+        let parse = |kind: &str, sure: f64, id: &str, boxes: &[&Candidate]| {
             let reply = json!({"answers": {
-                "control": {"choice": control, "confidence": sure},
-                "risk": {"choice": risk, "confidence": 0.9},
+                "app": {"choice": "a1", "confidence": 0.9},
+                "kind": {"choice": kind, "confidence": sure},
+                "box": {"choice": id, "confidence": 0.9},
+                "after": {"choice": "return", "confidence": 0.9},
             }});
-            parse_click(&reply, 2, 0.55).unwrap()
+            parse_command(&reply, 2, boxes).unwrap()
         };
-        assert!(parse("c1", 0.9, "safe").unwrap().is_sure);
-        assert!(!parse("c1", 0.9, "risky").unwrap().is_sure);
-        assert!(!parse("c1", 0.3, "safe").unwrap().is_sure);
-        assert_eq!(parse("none", 0.9, "safe"), None);
-        assert_eq!(parse("c2", 0.9, "safe"), None);
+        let write = Command::Write("box-0".into(), After::Return);
+        assert_eq!(parse("write", 0.9, "box-0", &[&one]), Some(write));
+        assert_eq!(parse("write", 0.4, "box-0", &[&one]), None);
+        assert_eq!(parse("write", 0.9, "box-7", &[&one]), None);
+        assert_eq!(parse("write", 0.9, "box-0", &[]), None);
+        assert_eq!(parse("open", 0.9, "", &[]), Some(Command::Open(1)));
+        assert_eq!(parse("click", 0.9, "", &[]), Some(Command::Click));
+        assert_eq!(parse("message", 0.9, "", &[]), None);
     }
 
     #[test]

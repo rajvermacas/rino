@@ -15,6 +15,7 @@ mod state;
 mod tiny;
 mod vad;
 mod wake;
+mod writer;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -111,7 +112,10 @@ fn main() -> Result<()> {
             if !setup::is_app() {
                 require_accessibility()?;
             }
-            let key_name = config.jev.api_key_env.clone();
+            let key_names = [
+                config.jev.api_key_env.clone(),
+                config.llm.api_key_env.clone(),
+            ];
             // AppKit needs the main thread, so the loop gets its own.
             std::thread::spawn(move || {
                 let run = || {
@@ -131,7 +135,7 @@ fn main() -> Result<()> {
                 }
                 std::process::exit(i32::from(result.is_err()));
             });
-            hud::run_app(key_name);
+            hud::run_app(key_names);
             Ok(())
         }
         Command::ProbeHex { live } => runtime.block_on(async {

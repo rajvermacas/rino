@@ -17,37 +17,16 @@ use std::{
 const SCRIPT: &str = include_str!("judge.py");
 /// A check takes about 40 ms. After this long, Rino goes on listening.
 const PATIENCE: Duration = Duration::from_millis(400);
-/// Mean probabilities from which Rino asks whether to send, and sends.
-const ASK_FROM: f64 = 0.55;
-const SEND_FROM: f64 = 0.65;
+/// The mean probability from which Rino sends.
+const SEND_FROM: f64 = 0.62;
 /// Closing remarks are short. A longer sentence more likely quotes one.
 const MAX_WORDS: usize = 6;
 const MAX_ANSWER_WORDS: usize = 4;
 /// How many sentences before the last one the model sees.
 const CONTEXT: usize = 5;
 
-/// A closing remark at the end of a text.
-pub struct Remark<'a> {
-    pub before: &'a str,
-    /// If not, the speaker should be asked.
-    pub is_sure: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    No,
-    Unsure,
-    Yes,
-}
-
-fn verdict(score: f64, last: &str) -> Verdict {
-    if score < ASK_FROM {
-        Verdict::No
-    } else if score < SEND_FROM || last.split_whitespace().count() > MAX_WORDS {
-        Verdict::Unsure
-    } else {
-        Verdict::Yes
-    }
+fn is_remark(score: f64, last: &str) -> bool {
+    score >= SEND_FROM && last.split_whitespace().count() <= MAX_WORDS
 }
 
 pub struct Judge {
@@ -83,38 +62,32 @@ impl Judge {
 
     /// The text before the remark that the message is finished, if it ends with
     /// one. "Okay, that's it from me. Thanks, go for it." is two.
-    pub fn strip<'a>(&self, text: &'a str) -> Option<Remark<'a>> {
-        let verdict = self.is_finished(text);
-        let mut rest = before_remark(text).filter(|_| verdict != Verdict::No)?;
-        if verdict == Verdict::Yes {
-            while let Some(shorter) = Some(rest)
-                .filter(|t| self.is_finished(t) == Verdict::Yes)
-                .and_then(before_remark)
-            {
-                rest = shorter;
-            }
+    pub fn strip<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let mut rest = before_remark(text).filter(|_| self.is_finished(text))?;
+        while let Some(shorter) = Some(rest)
+            .filter(|t| self.is_finished(t))
+            .and_then(before_remark)
+        {
+            rest = shorter;
         }
-        Some(Remark {
-            before: rest,
-            is_sure: verdict == Verdict::Yes,
-        })
+        Some(rest)
     }
 
-    fn is_finished(&self, text: &str) -> Verdict {
+    fn is_finished(&self, text: &str) -> bool {
         let Some((all, last)) = last_sentences(text) else {
-            return Verdict::No;
+            return false;
         };
         let started = Instant::now();
         // The first two know better what is part of the message, the third which
         // wordings and mishearings are remarks.
         let questions = json!({"a": ending_in_context(), "b": ending_or_talk()});
         let Some(answers) = self.ask(&json!({"dictation": all}), &questions, PATIENCE) else {
-            return Verdict::No;
+            return false;
         };
         let send = |q: &str| answers[q]["probabilities"]["send"].as_f64().unwrap_or(0.0);
         let in_context = send("a") + send("b");
         // Not even a certain third answer could change this.
-        let is_hopeless = in_context + 1.0 < 3.0 * ASK_FROM;
+        let is_hopeless = in_context + 1.0 < 3.0 * SEND_FROM;
         let alone = if is_hopeless {
             0.0
         } else {
@@ -122,10 +95,10 @@ impl Judge {
                 .unwrap_or(0.0)
         };
         let score = (in_context + alone) / 3.0;
-        let verdict = verdict(score, last);
+        let is_finished = is_remark(score, last);
         let elapsed = started.elapsed().as_millis();
-        tracing::info!("finished? {verdict:?}, {score:.2} in {elapsed} ms");
-        verdict
+        tracing::info!("finished? {is_finished}, {score:.2} in {elapsed} ms");
+        is_finished
     }
 
     /// Which of the numbered `choices` the speaker picks by saying `said`.
@@ -344,12 +317,13 @@ mod tests {
     }
 
     #[test]
-    fn a_long_sentence_is_never_surely_a_remark() {
-        assert_eq!(verdict(0.9, "Yeah, done."), Verdict::Yes);
-        assert_eq!(verdict(0.6, "Yeah, done."), Verdict::Unsure);
-        assert_eq!(verdict(0.5, "Yeah, done."), Verdict::No);
-        let quote = "If I say yeah done, then it should send.";
-        assert_eq!(verdict(0.9, quote), Verdict::Unsure);
+    fn a_long_sentence_is_never_a_remark() {
+        assert!(is_remark(0.9, "Send it now."));
+        assert!(!is_remark(0.6, "Send it now."));
+        assert!(!is_remark(
+            0.9,
+            "You can send it now once the tests are green."
+        ));
     }
 
     #[test]
@@ -386,7 +360,7 @@ mod tests {
         ] {
             assert_eq!(judge.picked(said, &windows), picked, "{said}");
         }
-        let sent = |text| judge.strip(text).filter(|r| r.is_sure).map(|r| r.before);
+        let sent = |text| judge.strip(text);
         assert_eq!(
             sent("Fix the parser bug. The prompt is completed."),
             Some("Fix the parser bug.")

@@ -12,17 +12,20 @@ use crate::{
         window::{self, Installed},
     },
     phrases::{self, Wake},
-    router::{self, Command, Jev, Place},
-    sound,
+    router::{After, Command, Jev, Place, Scene},
+    run, sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
+    writer,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
 
 /// Speech this long is checked before it ends. Without the start phrase the
 /// rest is never transcribed.
 const EARLY_CHECK: usize = RATE * 2;
+/// A longer first sentence is a message.
+const MAX_COMMAND_WORDS: usize = 60;
 const POLL: Duration = Duration::from_millis(30);
 /// How often the words on screen follow the speaker.
 const REFRESH: Duration = Duration::from_millis(500);
@@ -94,37 +97,13 @@ fn show(status: String, is_live: bool, text: String) {
     });
 }
 
-/// Asks whether to send `text` without everything after `keep` bytes, naming those
-/// words, because they may be part of the message.
-fn ask_to_send(text: String, keep: usize) {
-    let choices = vec![
-        format!("Yes, send without “{}”", shorten(&text[keep..])),
-        "No, keep listening".into(),
-    ];
+fn busy(status: &str, said: &str) {
     hud::show(View {
-        status: "Finished?".into(),
-        text,
-        choices,
-        cancel: "Clear",
-        mute: "Mute",
+        status: status.into(),
+        is_busy: true,
+        text: said.into(),
         ..View::default()
     });
-}
-
-fn shorten(remark: &str) -> String {
-    let remark = remark.trim_matches(|c: char| !c.is_alphanumeric());
-    let mut short: String = remark.chars().take(30).collect();
-    if short.len() < remark.len() {
-        short.push('…');
-    }
-    short
-}
-
-/// Something to click once the speaker has agreed.
-struct Pending {
-    place: Clickable,
-    /// What they said, a message after all if they disagree.
-    clip: Clip,
 }
 
 enum Clickable {
@@ -146,38 +125,6 @@ impl Clickable {
                 .inspect_err(|e| tracing::warn!("{e:#}"))
                 .is_ok(),
         }
-    }
-}
-
-fn ask_to_click(pending: &Pending) {
-    let choice = match &pending.place {
-        Clickable::Control(name, _) => format!("Yes, click “{}”", shorten(name)),
-        Clickable::Spot(..) => "Yes, click where the pointer is".into(),
-    };
-    hud::show(View {
-        status: "Click this?".into(),
-        text: pending.clip.text.clone(),
-        choices: vec![choice, "No, it's a message".into()],
-        cancel: "Clear",
-        mute: "Mute",
-        ..View::default()
-    });
-}
-
-/// The answer to `ask_to_send`. `None` if the speaker goes on with the message.
-fn yes_or_no(text: &str) -> Option<bool> {
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    match words.join(" ").as_str() {
-        "yes" | "yeah" | "yep" | "yes please" | "yes send" | "yes send it" | "yeah send it"
-        | "send" | "send it" | "okay" | "ok" | "sure" | "haan" | "han" | "ha" | "ji haan"
-        | "haan bhej do" | "one" | "number one" | "1" => Some(true),
-        "no" | "nope" | "no no" | "not yet" | "nahi" | "nahin" | "no wait" | "wait" | "two"
-        | "number two" | "2" | "keep listening" => Some(false),
-        _ => None,
     }
 }
 
@@ -220,12 +167,6 @@ fn ending(text: &str, config: &Config) -> Ending {
         return Ending::Mute(rest.to_owned());
     }
     Ending::None
-}
-
-/// A command, ready to be carried out.
-enum Ordered {
-    Open(Installed),
-    Click,
 }
 
 #[derive(Debug, PartialEq)]
@@ -402,10 +343,6 @@ impl<'a> Listener<'a> {
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.
         let mut is_hex_dictating = false;
-        // What to send if the speaker says yes to "Send without ...?"
-        let mut offer: Option<String> = None;
-        // The same for a click. Never both.
-        let mut pending: Option<Pending> = None;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -416,24 +353,10 @@ impl<'a> Listener<'a> {
             match hud::take_click() {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
-                    offer = None;
-                    pending = None;
                     self.segmenter.ignore_current();
                     hud::idle();
                     tracing::info!("cleared");
                     continue;
-                }
-                Some(Click::Choice(answer)) => {
-                    if let Some(asked) = pending.take()
-                        && !(answer == 0 && asked.place.click())
-                    {
-                        draft.add(asked.clip, MAX_DRAFT_SECONDS);
-                    }
-                    if let Some(text) = offer.take().filter(|_| answer == 0) {
-                        tracing::info!("sent by click");
-                        return Ok(self.finished(&text, draft));
-                    }
-                    show(waiting.clone(), false, draft.text(""));
                 }
                 Some(Click::Send) => {
                     // Include what is being said right now.
@@ -478,35 +401,7 @@ impl<'a> Listener<'a> {
                 let language = tiny.language(&audio, draft.language());
                 let text = tiny.transcribe(&audio, language)?;
                 tracing::info!("heard {language:?} {text:?}");
-                let answer = yes_or_no(&text);
-                if let Some(asked) = pending.take() {
-                    if text.is_empty() {
-                        ask_to_click(&asked);
-                        pending = Some(asked);
-                        continue;
-                    }
-                    if !(answer == Some(true) && asked.place.click()) {
-                        draft.add(asked.clip, MAX_DRAFT_SECONDS);
-                    }
-                    show(waiting.clone(), false, draft.text(""));
-                    if answer.is_some() {
-                        continue;
-                    }
-                }
-                if text.is_empty() && (offer.is_none() || answer.is_none()) {
-                    // A noise doesn't answer the question.
-                    match &offer {
-                        Some(offer) => ask_to_send(draft.text(""), offer.len()),
-                        None => show(waiting.clone(), false, draft.text("")),
-                    }
-                    continue;
-                }
-                let answer = offer.take().zip(answer);
-                if let Some((offer, is_yes)) = answer {
-                    tracing::info!("answered {}", if is_yes { "yes" } else { "no" });
-                    if is_yes {
-                        return Ok(self.finished(&offer, draft));
-                    }
+                if text.is_empty() {
                     show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
@@ -524,49 +419,17 @@ impl<'a> Listener<'a> {
                     }
                     Ending::None => {
                         if draft.clips.is_empty()
-                            && let Some(judge) = judge
-                            && let Some(command) = self.command(judge, &text).await
+                            && self.carry_out(started_in.as_ref(), &text).await
                         {
-                            let is_done = match command {
-                                Ordered::Open(app) => open(&app),
-                                Ordered::Click => {
-                                    let place = self.place_to_click(started_in.as_ref(), &text);
-                                    match place.await {
-                                        Some((place, true)) => place.click(),
-                                        Some((place, false)) => {
-                                            if let Clickable::Spot(_, spot) = &place {
-                                                screen::point_at(*spot);
-                                            }
-                                            let clip = clip(text);
-                                            let asked = Pending { place, clip };
-                                            ask_to_click(&asked);
-                                            pending = Some(asked);
-                                            continue;
-                                        }
-                                        None => false,
-                                    }
-                                }
-                            };
-                            if is_done {
-                                show(waiting.clone(), false, String::new());
-                                continue;
-                            }
+                            show(waiting.clone(), false, String::new());
+                            continue;
                         }
-                        let words = text.len();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
                         let said = draft.text("");
-                        let Some(remark) = judge.and_then(|j| j.strip(&said)) else {
-                            continue;
-                        };
-                        // Whoever means it pauses before it.
-                        let has_pause = remark.before.len() <= said.len() - words;
-                        if remark.is_sure && has_pause {
-                            return Ok(self.finished(remark.before, draft));
+                        if let Some(message) = judge.and_then(|j| j.strip(&said)) {
+                            return Ok(self.finished(message, draft));
                         }
-                        tracing::info!("asking whether to send, pause before it: {has_pause}");
-                        ask_to_send(said.clone(), remark.before.len());
-                        offer = Some(remark.before.to_owned());
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
@@ -582,40 +445,69 @@ impl<'a> Listener<'a> {
         }
     }
 
-    /// What `said` asks to do, if it is nothing but a command.
-    async fn command(&mut self, judge: &Judge, said: &str) -> Option<Ordered> {
-        if said.is_empty() || !self.config.jev.enabled || self.config.jev.on_this_mac {
-            return None;
+    /// Does what `said` asks. `false` if it is a message after all, or if it failed, so
+    /// that the words are kept.
+    async fn carry_out(&self, window: Option<&Focus>, said: &str) -> bool {
+        let jev = &self.config.jev;
+        let is_long = said.split_whitespace().count() > MAX_COMMAND_WORDS;
+        if said.is_empty() || is_long || !jev.enabled || jev.on_this_mac {
+            return false;
         }
+        self.try_to_carry_out(window, said)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("not done: {e:#}");
+                false
+            })
+    }
+
+    async fn try_to_carry_out(&self, window: Option<&Focus>, said: &str) -> Result<bool> {
         let mut apps = window::installed_apps();
         let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
-        if !router::may_be_command(judge, said, &names) {
-            return None;
-        }
-        let jev = Jev::new(&self.config.jev).ok()?;
-        let command = jev.command(said, &names).await;
-        match command
-            .inspect_err(|e| tracing::warn!("Jev: {e:#}"))
-            .ok()??
-        {
-            Command::Open(app) => Some(Ordered::Open(apps.swap_remove(app))),
-            Command::Click => Some(Ordered::Click),
+        let window = window.filter(|w| w.is_current());
+        let targets = window.map(Focus::targets).unwrap_or_default();
+        let picture = window.and_then(|w| screen::picture(w.pid()));
+        let title = window.map(Focus::title).unwrap_or_default();
+        let app = window.map_or("", Focus::app_name);
+        let scene = Scene {
+            app,
+            title: &title,
+            boxes: targets.iter().map(|t| &t.info).collect(),
+            picture: picture.as_ref(),
+        };
+        let command = Jev::new(&self.config.jev)?
+            .command(said, &names, &scene)
+            .await?;
+        match (command, window) {
+            (Some(Command::Open(app)), _) => Ok(open(&apps.swap_remove(app))),
+            (Some(Command::Click), Some(window)) => self.click(window, said).await,
+            (Some(Command::Write(id, after)), Some(window)) => {
+                let target = targets.iter().find(|t| t.info.id == id);
+                let target = target.context("the text box is gone")?;
+                busy("Writing…", said);
+                let label = &target.info.ax_label_or_placeholder;
+                let text = writer::write(&self.config.llm, app, &title, label, said).await?;
+                tracing::info!("to write {text:?} in {label:?}, then {after:?}");
+                ensure!(window.is_current(), "another window is in front now");
+                run::paste(self.config, target, &text, after == After::Return)?;
+                if after == After::Send && self.config.press_return {
+                    // The button often appears or lights up only now.
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let ask = format!("Post or send the text just written in “{label}”");
+                    // The text is in its box already, so it isn't a message any more.
+                    if !self.click(window, &ask).await.unwrap_or(false) {
+                        tracing::warn!("written, but not sent");
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
         }
     }
 
-    /// Where to click in `window` to do what `said` asks, and whether that is sure.
-    async fn place_to_click(
-        &self,
-        window: Option<&Focus>,
-        said: &str,
-    ) -> Option<(Clickable, bool)> {
-        let window = window.filter(|w| w.is_current())?;
-        hud::show(View {
-            status: "Looking at the window…".into(),
-            is_busy: true,
-            text: said.into(),
-            ..View::default()
-        });
+    /// Clicks what does `said` in `window`. Whether it worked.
+    async fn click(&self, window: &Focus, said: &str) -> Result<bool> {
+        busy("Looking at the window…", said);
         let mut controls = window.controls();
         let picture = screen::picture(window.pid());
         tracing::info!(
@@ -624,21 +516,22 @@ impl<'a> Listener<'a> {
             picture.is_some()
         );
         let names: Vec<String> = controls.iter().map(|(name, _)| name.clone()).collect();
-        let jev = Jev::new(&self.config.jev).ok()?;
-        let click = jev
+        let place = Jev::new(&self.config.jev)?
             .click(said, window.app_name(), &names, picture.as_ref())
-            .await
-            .inspect_err(|e| tracing::warn!("Jev: {e:#}"))
-            .ok()??;
-        let place = match click.place {
-            Place::Control(i) => {
+            .await?;
+        let place = match place {
+            Some(Place::Control(i)) => {
                 let (name, control) = controls.swap_remove(i);
                 Clickable::Control(name, control)
             }
-            Place::Spot(x, y) => Clickable::Spot(window.pid(), picture?.spot(x, y)?),
+            Some(Place::Spot(x, y)) => {
+                let spot = picture.and_then(|p| p.spot(x, y));
+                Clickable::Spot(window.pid(), spot.context("no such place")?)
+            }
+            None => return Ok(false),
         };
         // The window may have changed in the meantime.
-        window.is_current().then_some((place, click.is_sure))
+        Ok(window.is_current() && place.click())
     }
 
     /// Sends `text`, the beginning of `draft`.
@@ -714,27 +607,5 @@ mod tests {
         assert_eq!(draft.text(""), "part 2 pa");
         draft.truncate("part 2".len());
         assert_eq!(draft.text(""), "part 2");
-    }
-
-    #[test]
-    fn only_a_plain_yes_or_no_answers_the_question() {
-        for (text, answer) in [
-            ("Yes.", Some(true)),
-            ("Yeah, send it.", Some(true)),
-            ("Not yet.", Some(false)),
-            ("Yes, and make it blue.", None),
-            ("", None),
-        ] {
-            assert_eq!(yes_or_no(text), answer, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_long_remark_is_shortened_for_the_question() {
-        assert_eq!(shorten(" Go for it."), "Go for it");
-        assert_eq!(
-            shorten(" Whenever I finish my prompt, it sends."),
-            "Whenever I finish my prompt, i…"
-        );
     }
 }

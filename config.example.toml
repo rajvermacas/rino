@@ -134,3 +134,12 @@ api_key_env = "OPENROUTER_KEY"
 timeout_ms = 4000
 # Below this, Rino shows numbered choices instead of sending.
 min_confidence = 0.55
+
+# Writes the text when you ask for something in a text box, such as "comment great
+# video" or "search for shoes". It gets that one request, the app, the window title
+# and the name of the box. Jev above decides whether it is needed. The model is
+# chosen in the settings window.
+[llm]
+url = "https://opencode.ai/inference/go/v1/chat/completions"
+api_key_env = "OPENCODE_API_KEY"
+timeout_ms = 10000

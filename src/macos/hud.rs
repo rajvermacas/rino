@@ -128,11 +128,11 @@ pub fn take_click() -> Option<Click> {
 }
 
 /// Runs the AppKit loop that draws the panel. Never returns.
-pub fn run_app(key_name: String) {
+pub fn run_app(key_names: [String; 2]) {
     let main = MainThreadMarker::new().expect("must be called on the main thread");
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    settings::install(main, key_name);
+    settings::install(main, key_names);
     app.run();
 }
 

@@ -101,16 +101,22 @@ in the settings.
 A message goes to the text box where you began speaking. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 
-Say "create a new session" or "go to settings" and Rino clicks that button in the
-current window. It asks first if it isn't sure, or if a click could delete, send or
-buy something.
+Rino also does things in the current window, without asking first:
 
-For such a command, or when a window has several text boxes and none has the cursor,
-Rino sends OpenRouter a picture of that one window, with everything visible in it, and
-the names of its buttons or boxes. macOS asks once to allow Screen Recording; without
-it Rino goes by the names alone. The picture is never written to disk. To find such
-commands, Rino also sends the first words of a message, if they are short, as soon as
-they are spoken.
+- "Create a new session" or "like this video" clicks that button.
+- "Search for sandals" or "comment great video" writes only that text into the right
+  box, then presses Return or clicks the button that posts it.
+- "Fix the login bug" is a message. It waits for "send it".
+
+This can delete, buy or post something if you say so, or if Rino misunderstands you.
+
+To tell these apart, Rino sends the first sentence of each message, up to 60 words, to
+OpenRouter as soon as it is spoken, with a picture of that one window and the names of
+its boxes and buttons. macOS asks once to allow Screen Recording; without it Rino goes
+by the names alone. The picture is never written to disk.
+
+An LLM on OpenCode writes the text for a box. It gets that one request, the app, the
+window title and the name of the box. Its key and model are in the settings.
 
 Each finished dictation is sent to OpenRouter with the names of your apps and of the
 text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set

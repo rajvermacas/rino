@@ -8,7 +8,6 @@ use core_foundation::{
     string::CFString,
 };
 use core_graphics::{
-    display::CGDisplay,
     event::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton},
     event_source::{CGEventSource, CGEventSourceStateID},
     geometry::{CGPoint, CGRect},
@@ -101,11 +100,6 @@ impl Picture {
             self.bounds.origin.y + y * self.bounds.size.height,
         ))
     }
-}
-
-/// Moves the pointer there, to show where a click would go.
-pub fn point_at((x, y): (f64, f64)) {
-    let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y));
 }
 
 /// Clicks there, if the app with `pid` is still in front.

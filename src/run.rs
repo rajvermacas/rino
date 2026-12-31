@@ -95,6 +95,28 @@ pub fn possible_targets(
     targets
 }
 
+/// Types `text` into `target`, and then presses Return if wanted.
+pub fn paste(config: &Config, target: &Target, text: &str, press_return: bool) -> Result<()> {
+    let press_return = press_return && config.press_return;
+    let bundle = &target.info.bundle_id;
+    let previous = window::front_to_back().first().copied();
+    let text = phrases::clean_for_paste(text, ax::runs_commands(&target.info));
+    let options = inject::Options {
+        press_return,
+        submit_delay: config.submit_delay(bundle),
+        restore_delay: config.restore_clipboard_delay(bundle),
+    };
+    let outcome = inject::send(target, &text, &options)?;
+    tracing::info!("{outcome:?}: {}", target.info.display());
+    if outcome == Outcome::PastedOnly && press_return {
+        tracing::warn!("pasted, but the focus moved, so Return was not pressed");
+    }
+    if let Some(pid) = previous.filter(|&p| config.restore_previous_app && p != target.pid) {
+        window::restore(pid);
+    }
+    Ok(())
+}
+
 /// Opens an app and returns the input that has the cursor.
 fn open_for_text(app: &window::Installed) -> Result<Target> {
     tracing::info!("opening {}", app.name);
@@ -407,11 +429,7 @@ impl App {
             .unwrap_or(message.text);
         tracing::info!("to type {text:?}");
         let target = match (&decision, chosen) {
-            (Some(d), Some(target))
-                if !message.ask && router::is_sure(&self.config, d, &target.info) =>
-            {
-                target
-            }
+            (Some(d), Some(target)) if !message.ask && target.info.is_editable => target,
             _ => {
                 let mut choices: Vec<_> = targets.iter().collect();
                 let named = message.alias.or(pinned);
@@ -443,7 +461,7 @@ impl App {
             ..View::default()
         });
         let window = target.window.clone();
-        self.inject(target, &text)?;
+        paste(&self.config, target, &text, true)?;
         self.last = Some(window);
         Ok(None)
     }
@@ -622,26 +640,5 @@ impl App {
                 }
             }
         }
-    }
-
-    fn inject(&self, target: &Target, text: &str) -> Result<()> {
-        let bundle = &target.info.bundle_id;
-        let previous = window::front_to_back().first().copied();
-        let text = phrases::clean_for_paste(text, ax::runs_commands(&target.info));
-        let options = inject::Options {
-            press_return: self.config.press_return,
-            submit_delay: self.config.submit_delay(bundle),
-            restore_delay: self.config.restore_clipboard_delay(bundle),
-        };
-        let outcome = inject::send(target, &text, &options)?;
-        tracing::info!("{outcome:?}: {}", target.info.display());
-        if outcome == Outcome::PastedOnly && self.config.press_return {
-            tracing::warn!("pasted, but the focus moved, so Return was not pressed");
-        }
-        if let Some(pid) = previous.filter(|&p| self.config.restore_previous_app && p != target.pid)
-        {
-            window::restore(pid);
-        }
-        Ok(())
     }
 }
