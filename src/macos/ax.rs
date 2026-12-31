@@ -324,7 +324,9 @@ pub fn focus() -> Option<Focus> {
 fn focus_of(app: &App) -> Option<Focus> {
     let element = Element::app(app.pid);
     Some(Focus {
-        window: element.element("AXFocusedWindow")?,
+        window: element
+            .element("AXFocusedWindow")
+            .filter(|w| w.flag("AXMinimized") != Some(true))?,
         input: element
             .element("AXFocusedUIElement")
             .filter(|e| e.is_editable(&app.bundle_id)),

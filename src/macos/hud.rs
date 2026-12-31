@@ -145,6 +145,10 @@ pub fn run_app(key_names: [String; 2]) {
 
 /// Shows the view, updating the panel in place if it is already up.
 pub fn show(view: View) {
+    if !view.is_notice && !view.text.is_empty() {
+        // The speaker went on, so it doesn't come back after this.
+        *NOTICE.lock().expect("no code panics with this lock") = None;
+    }
     *WANTED.lock().expect("no code panics with this lock") = Some(view);
     DispatchQueue::main().exec_async(update);
 }
@@ -201,7 +205,8 @@ pub fn notice(status: &str, text: String) {
     });
 }
 
-/// Shrinks to a small pill that says Rino is listening, and for which languages, once a notice was seen.
+/// Shrinks to a small pill that says Rino is listening, and for which languages, once
+/// a notice was seen.
 pub fn idle() {
     let notice = NOTICE
         .lock()

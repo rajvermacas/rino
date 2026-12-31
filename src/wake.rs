@@ -764,6 +764,7 @@ impl<'a> Listener<'a> {
             };
             match result {
                 Ok(Outcome::Done) => {}
+                Ok(Outcome::Told(status, what)) => hud::notice(status, what),
                 Ok(Outcome::Opened) => pid = None,
                 // Something to say in a chat, which waits for "send it".
                 Ok(Outcome::Message) if i + 1 == count => {

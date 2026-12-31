@@ -35,7 +35,8 @@ text so far on the clipboard.
 
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
 English letters: "ise theek kar do". To change what it listens for, say "change the Rino
-language to Hindi" or "Rino ki language English kar do", or use the settings.
+language to Hindi" or "Rino ki language English kar do", or use the settings. By voice,
+this needs Jev on OpenRouter.
 
 What you say stays in the panel, however long you pause, until you send or clear it.
 Only the newest 30 minutes of speech are kept. To start with "Hey Rino"
@@ -121,12 +122,12 @@ click it also sends the names of the buttons. It never takes or sends a picture.
 
 At each pause, an LLM on OpenCode gets all you have said for this message. It tells
 whether you broke off, may go on, or are done, and which words were only for Rino, such as
-"send this to the terminal". The others are typed
-with better spelling, grammar and wording, but the same meaning and language. If the LLM
-fails, or its text is much longer or shorter, your own words are typed. It starts before Rino
-knows whether you want something done, so it gets the words of requests too. A message that breaks off
-waits for more, or for "send it now". Without a key for the LLM, with Jev off or `on_this_mac` set, or with a start phrase,
-a message is never sent by itself.
+"send this to the terminal". The others are typed with better spelling, grammar and
+wording, but the same meaning and language. If the LLM fails, or its text is very
+different, your own words are typed. It starts before Rino knows whether you want
+something done, so it gets the words of requests too. A message that breaks off waits for
+more, or for "send it now". Without a key for the LLM, with Jev off or `on_this_mac` set,
+or with a start phrase, your words are typed as they are and never sent by themselves.
 
 An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key, model and
