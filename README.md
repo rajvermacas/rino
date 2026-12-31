@@ -46,6 +46,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | no destination | goes to the input you were in when you started speaking |
 | "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias, without asking Jev |
 | "... cancel prompt, yeah done" | throws the dictation away |
+| nothing, with the display off or the Mac locked | Rino stops listening until you are back |
 | "mute yourself" | mutes Rino and keeps the text; press Unmute to go on |
 | "pin claude" / "unpin" (then the stop phrase) | keeps sending to one alias |
 | "cancel", or a number when asked | answers the preview |
@@ -120,7 +121,8 @@ click it also sends the names of the buttons. It never takes or sends a picture.
 At each pause, an LLM on OpenCode gets all you have said for this message. It tells
 whether you broke off, may go on, or are done, and which words were only for Rino, such as
 "send this to the terminal". The others are typed word for word. A message that breaks off
-waits for more, or for "send it now". Without a key for the LLM, only that sends a message.
+waits for more, or for "send it now". Without a key for the LLM, with Jev off or only on this Mac, or with a start phrase,
+a message is never sent by itself.
 
 An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key and model are in the settings.

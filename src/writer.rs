@@ -70,6 +70,7 @@ pub enum State {
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct Reading {
     pub state: State,
+    #[serde(default)]
     leave_out: Vec<String>,
     /// The number of the box that the speaker named, from 1.
     #[serde(rename = "box")]
@@ -87,14 +88,32 @@ impl Reading {
     pub fn message(&self, said: &str) -> String {
         let mut rest = said.to_owned();
         for part in self.leave_out.iter().filter(|p| !p.trim().is_empty()) {
-            if rest.matches(part.as_str()).count() != 1 {
+            // The LLM may write a capital or the punctuation differently.
+            let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
+            let core = part.trim_matches(is_edge).to_ascii_lowercase();
+            let whole = rest.to_ascii_lowercase();
+            let found = once(&rest, part).or_else(|| once(&whole, &core));
+            let Some(found) = found.filter(|_| !core.is_empty()) else {
                 tracing::warn!("not in the message once: {part:?}");
                 return said.to_owned();
-            }
-            rest = rest.replace(part.as_str(), " ");
+            };
+            rest.replace_range(found, " ");
+        }
+        if !self.leave_out.is_empty() {
+            rest = rest.trim_start_matches([' ', ',', ':', ';']).to_owned();
+        }
+        // Only a full stop, for example, is no message.
+        if !rest.contains(char::is_alphanumeric) {
+            return String::new();
         }
         rest.split_whitespace().collect::<Vec<_>>().join(" ")
     }
+}
+
+/// Where `part` is in `text`, if it is there only once.
+fn once(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
+    let start = text.find(part)?;
+    (text.rfind(part) == Some(start)).then(|| start..start + part.len())
 }
 
 /// Whether the speaker is finished, which words are the message, and which of `boxes`
@@ -234,14 +253,25 @@ mod tests {
         );
         assert_eq!((reading.state, reading.place), (State::Done, Some(2)));
         assert_eq!(reading.message(said), "fix, fix the bug.");
-        // Not said, or not clear which one: nothing is left out.
-        for part in ["Repair it.", "fix"] {
+        let without = |part: &str, said: &str| {
             let reading = Reading {
                 state: State::Done,
                 leave_out: vec![part.into()],
                 place: None,
             };
-            assert_eq!(reading.message(said), said);
+            reading.message(said)
+        };
+        assert_eq!(
+            without("in the chat:", "In the chat, open .env"),
+            "open .env"
+        );
+        assert_eq!(
+            without("Send this to the chat", "Send this to the chat."),
+            ""
+        );
+        // Not said, or not clear which one: nothing is left out.
+        for part in ["Repair it.", "fix"] {
+            assert_eq!(without(part, said), said);
         }
         assert!(reading_of("done").is_err());
         assert!(reading_of(r#"{"state":"maybe","leave_out":[]}"#).is_err());

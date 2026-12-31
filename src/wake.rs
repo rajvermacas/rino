@@ -236,7 +236,15 @@ impl Check {
         let names: Vec<String> = targets.iter().map(|t| t.info.option()).collect();
         let mut task = JoinSet::new();
         let (config, text) = (config.clone(), said.clone());
-        task.spawn(async move { writer::read(&config, &text, &names).await });
+        task.spawn(async move {
+            match writer::read(&config, &text, &names).await {
+                Ok(reading) => Ok(reading),
+                Err(e) => {
+                    tracing::info!("asking again: {e:#}");
+                    writer::read(&config, &text, &names).await
+                }
+            }
+        });
         Self {
             said,
             inputs: targets.into_iter().map(|t| t.input).collect(),
@@ -247,9 +255,12 @@ impl Check {
         }
     }
 
-    /// The new reading, once.
-    fn poll(&mut self) -> Option<&Reading> {
-        match self.task.try_join_next()? {
+    /// Whether an answer came just now, or the LLM failed.
+    fn poll(&mut self) -> bool {
+        let Some(answer) = self.task.try_join_next() else {
+            return false;
+        };
+        match answer {
             Ok(Ok(reading)) => {
                 tracing::info!("{reading:?} after {:?}", self.quiet_since.elapsed());
                 self.reading = Some(reading);
@@ -257,17 +268,31 @@ impl Check {
             Ok(Err(e)) => tracing::warn!("only a closing remark sends this: {e:#}"),
             Err(e) => tracing::warn!("only a closing remark sends this: {e}"),
         }
-        self.reading.as_ref()
+        true
+    }
+
+    /// Whether it won't be sent unless the speaker goes on or says so.
+    fn is_waiting(&self) -> bool {
+        match &self.reading {
+            Some(r) => r.state == State::Cut || r.message(&self.said).is_empty(),
+            None => self.task.is_empty(),
+        }
     }
 
     /// Whether to send the message now.
     fn is_due(&self) -> bool {
-        let state = self.reading.as_ref().map(|r| r.state);
-        let silence = match state {
-            _ if self.is_ended => return state.is_some() || self.task.is_empty(),
-            None | Some(State::Cut) => return false,
-            Some(State::Open) => OPEN_SILENCE,
-            Some(State::Done) => DONE_SILENCE,
+        let Some(reading) = &self.reading else {
+            return self.is_ended && self.task.is_empty();
+        };
+        // Only words for Rino so far, such as "send this to the terminal".
+        if reading.message(&self.said).is_empty() {
+            return false;
+        }
+        let silence = match reading.state {
+            _ if self.is_ended => return true,
+            State::Cut => return false,
+            State::Open => OPEN_SILENCE,
+            State::Done => DONE_SILENCE,
         };
         self.quiet_since.elapsed() >= silence
     }
@@ -524,10 +549,14 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
+                    let exact = check.filter(|c| c.said == said).and_then(|c| c.exact());
                     let said = phrases::strip_stop(&said, self.config).unwrap_or(&said);
                     tracing::info!("sent by click");
                     return Ok(Message::Finished {
-                        wake: self.finish(said),
+                        wake: Wake {
+                            exact,
+                            ..self.finish(said)
+                        },
                         draft: None,
                     });
                 }
@@ -589,6 +618,7 @@ impl<'a> Listener<'a> {
                                 Outcome::Done | Outcome::Opened | Outcome::Stopped(_) => {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
+                                    check = None;
                                     // What was said meanwhile belongs here, not where
                                     // the request was made.
                                     *started_in = ax::focus();
@@ -636,9 +666,8 @@ impl<'a> Listener<'a> {
                 show("Listening…".into(), true, draft.text(&rough));
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
-            } else if let Some(check) = check.as_mut().filter(|c| !is_speaking || c.is_ended) {
-                let is_cut = check.poll().is_some_and(|r| r.state == State::Cut);
-                if is_cut && !check.is_ended {
+            } else if let Some(check) = check.as_mut().filter(|_| !is_speaking) {
+                if check.poll() && check.is_waiting() {
                     show(by_remark.clone(), false, draft.text(""));
                 }
                 if check.is_due() {

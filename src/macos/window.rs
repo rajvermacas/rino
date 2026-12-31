@@ -4,10 +4,12 @@ use super::ax::{Element, Target};
 use anyhow::{Context, Result, bail, ensure};
 use core_foundation::{
     base::{CFType, TCFType},
-    dictionary::CFDictionary,
+    boolean::CFBoolean,
+    dictionary::{CFDictionary, CFDictionaryRef},
     number::CFNumber,
     string::CFString,
 };
+use core_graphics::display::CGDisplay;
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
     kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
@@ -139,6 +141,28 @@ pub fn open_site(address: &str) -> Result<()> {
     let status = open.arg(url.as_str()).status()?;
     ensure!(status.success(), "couldn't open {address}");
     Ok(())
+}
+
+/// Whether the display is off or the screen is locked, so nobody is working here.
+pub fn is_away() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+    if CGDisplay::main().is_asleep() {
+        return true;
+    }
+    // SAFETY: the call takes nothing and returns null or an owned dictionary, whose
+    // keys are strings.
+    let session = unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        CFDictionary::<CFString, CFType>::wrap_under_create_rule(session)
+    };
+    let locked = session.find(CFString::from_static_string("CGSSessionScreenIsLocked"));
+    locked.is_some_and(|l| l.downcast::<CFBoolean>().is_some_and(bool::from))
 }
 
 /// Process IDs of on-screen windows, frontmost first.

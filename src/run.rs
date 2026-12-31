@@ -49,10 +49,11 @@ fn play(chime: Chime) {
     }
 }
 
-/// Waits until the mute button is on, or off.
-async fn until_muted(muted: bool) {
-    while hud::is_muted() != muted {
-        sleep(Duration::from_millis(50)).await;
+/// Waits until Rino should not listen, or should again. It doesn't while it is muted,
+/// or while nobody is at the screen: it would take any voice in the room for a message.
+async fn until_paused(paused: bool) {
+    while (hud::is_muted() || window::is_away()) != paused {
+        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -230,11 +231,11 @@ impl App {
             // When muted, the listener is dropped, which releases the microphone.
             let wake: Result<_> = tokio::select! {
                 biased;
-                () = until_muted(true) => {
-                    tracing::info!("muted");
+                () = until_paused(true) => {
+                    tracing::info!("not listening, muted: {}", hud::is_muted());
                     hud::muted(unsent.text(""));
-                    until_muted(false).await;
-                    tracing::info!("unmuted");
+                    until_paused(false).await;
+                    tracing::info!("listening again");
                     continue;
                 }
                 wake = listen => wake,
@@ -327,7 +328,8 @@ impl App {
         }
         // The LLM may know the place already. Without a word about it, it is the cursor's.
         let is_free = alias.is_none() && !message.ask;
-        let known = message.exact.as_ref().filter(|_| is_free).and_then(|e| {
+        let exact = message.exact.filter(|_| is_free);
+        let known = exact.as_ref().and_then(|e| {
             let named = |t: &&Target| t.input.is_some() && t.input == e.input;
             let (target, reason) = match targets.iter().find(named) {
                 Some(target) => (Some(target), "named by the speaker"),
@@ -454,11 +456,7 @@ impl App {
             tracing::info!("{} ({:.2}, {})", t.info.display(), d.confidence, d.reason);
         }
         let by_jev = decision.as_ref().and_then(|d| d.message.clone());
-        let text = message
-            .exact
-            .map(|e| e.text)
-            .or(by_jev)
-            .unwrap_or(message.text);
+        let text = exact.map(|e| e.text).or(by_jev).unwrap_or(message.text);
         tracing::info!("to type {text:?}");
         let target = match (&decision, chosen) {
             (Some(d), Some(target)) if !message.ask && target.info.is_editable => target,
