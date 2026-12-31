@@ -39,7 +39,7 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "language", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "language", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
@@ -56,7 +56,9 @@ leave_out - the parts said to you rather than to the reader, copied exactly: whe
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
-text - for a finished message, what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language, same meaning, nothing added, answered or lost. Otherwise null."#;
+text - for a finished message, what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language, same meaning, nothing added, answered or lost. Otherwise null.
+
+begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,6 +116,8 @@ pub struct Reading {
     /// The message with better spelling, grammar and wording, if it isn't cut off.
     #[serde(default)]
     text: Option<String>,
+    /// A message that was begun before a request.
+    begun: Option<String>,
 }
 
 impl Reading {
@@ -136,6 +140,12 @@ impl Reading {
             (is_word && !after.contains(char::is_alphanumeric)).then_some(start)
         });
         at.map_or(said, |start| said[..start].trim_end())
+    }
+
+    /// The message that the speaker had begun before a request.
+    pub fn begun(&self) -> Option<&str> {
+        let begun = self.begun.as_deref().map(str::trim);
+        begun.filter(|t| self.kind != Kind::Message && t.contains(char::is_alphanumeric))
     }
 
     /// Makes a message of a request that can't be done: all of it, but no closing words.
@@ -245,7 +255,7 @@ fn reading_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "what", "state", "leave_out", "box", "text"],
+        "required": ["kind", "what", "state", "leave_out", "box", "text", "begun"],
         "properties": {
             "kind": {"enum": ["message", "open", "click", "write", "steps", "language"], "type": "string"},
             "what": {"type": ["string", "null"]},
@@ -253,6 +263,7 @@ fn reading_schema() -> Value {
             "leave_out": {"type": "array", "items": {"type": "string"}},
             "box": {"type": ["integer", "null"]},
             "text": {"type": ["string", "null"]},
+            "begun": {"type": ["string", "null"]},
         },
     })
 }
@@ -445,6 +456,7 @@ mod tests {
                 text: None,
                 leave_out: vec![part.into()],
                 place: None,
+                begun: None,
             };
             reading.message(said)
         };

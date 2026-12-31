@@ -729,6 +729,11 @@ impl<'a> Listener<'a> {
                         continue;
                     }
                     self.forget_old_audio(started)?;
+                    let begun = now.reading.as_ref().and_then(Reading::begun);
+                    let rest = match (&outcome, begun) {
+                        (Outcome::Rest(rest), _) => Some(rest.clone()),
+                        (_, begun) => begun.map(str::to_owned),
+                    };
                     let language = draft.language();
                     *draft = Draft::default();
                     check = None;
@@ -743,19 +748,17 @@ impl<'a> Listener<'a> {
                             show("Couldn't do this:".into(), false, step);
                         }
                         Outcome::Told(status, what) => hud::notice(status, what),
-                        Outcome::Rest(rest) => {
-                            draft.add(
-                                Clip {
-                                    samples: 0,
-                                    language: language.unwrap_or(Language::English),
-                                    text: rest.clone(),
-                                },
-                                MAX_DRAFT_SECONDS,
-                            );
-                            check = start_check(rest, started_in.as_ref(), Instant::now(), false);
-                            show(waiting.clone(), false, draft.text(""));
-                        }
                         _ => show(waiting.clone(), false, String::new()),
+                    }
+                    if let Some(rest) = rest {
+                        let clip = Clip {
+                            samples: 0,
+                            language: language.unwrap_or(Language::English),
+                            text: rest.clone(),
+                        };
+                        draft.add(clip, MAX_DRAFT_SECONDS);
+                        check = start_check(rest, started_in.as_ref(), Instant::now(), false);
+                        show(waiting.clone(), false, draft.text(""));
                     }
                     continue;
                 }
