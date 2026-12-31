@@ -1,5 +1,6 @@
 //! Accessibility: which windows and text inputs exist, and which are editable.
 
+use super::window::App;
 use crate::router::Candidate;
 use accessibility_sys as sys;
 use core_foundation::{
@@ -292,6 +293,35 @@ impl Focus {
             target.info.is_focused = Some(i) == chosen;
         }
     }
+}
+
+/// Waits until typing would land in an input of `app`, which was just opened. If it
+/// has none focused, focuses its first one. `None` if it has no input at all.
+pub fn focus_input(app: &App, patience: Duration) -> Option<Focus> {
+    let deadline = Instant::now() + patience;
+    // A browser or editor focuses an input by itself, but takes a moment.
+    let own_choice = Instant::now() + Duration::from_millis(700);
+    Element::app(app.pid).set_flag("AXManualAccessibility", true);
+    while Instant::now() < deadline {
+        // A dialog to open a file has a search box, but it isn't for the message.
+        let window = Element::app(app.pid).element("AXFocusedWindow");
+        if window.is_some_and(|w| w.text("AXIdentifier").as_deref() == Some("open-panel")) {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if let Some(focus) = focus().filter(|f| f.pid == app.pid) {
+            return Some(focus);
+        }
+        if Instant::now() > own_choice
+            && let Some(input) = windows(app.pid, &app.bundle_id)
+                .into_iter()
+                .find_map(|(_, input, _)| input)
+        {
+            input.set_flag("AXFocused", true);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    None
 }
 
 /// Every window of every normal app, front to back.

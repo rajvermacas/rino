@@ -17,7 +17,7 @@ use crate::{
     vad::Silero,
     wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{pin::pin, process::Stdio, time::Duration};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -72,6 +72,25 @@ pub struct App {
     /// The window of the last message, offered first when Rino has to ask.
     last: Option<ax::Element>,
     state: State,
+}
+
+/// Opens an app and returns the input that has the cursor.
+fn open_for_text(app: &window::Installed) -> Result<Target> {
+    tracing::info!("opening {}", app.name);
+    hud::show(View {
+        status: format!("Opening {}…", app.name),
+        is_busy: true,
+        ..View::default()
+    });
+    let running = window::open(app)?;
+    let focus = ax::focus_input(&running, Duration::from_secs(8))
+        .with_context(|| format!("{} has no text box to type in", app.name))?;
+    let mut targets = ax::scrape();
+    focus.mark(&mut targets);
+    targets
+        .into_iter()
+        .find(|t| t.info.is_focused)
+        .with_context(|| format!("lost the text box of {}", app.name))
 }
 
 impl App {
@@ -252,7 +271,12 @@ impl App {
             focus.mark(&mut targets);
         }
         let pinned = pin::current(&self.config)?;
-        let candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
+        let mut candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
+        let apps = window::installed_apps();
+        if !self.config.jev.on_this_mac {
+            let names: Vec<_> = apps.iter().map(|a| a.name.clone()).collect();
+            candidates.extend(router::closed_apps(&names, &candidates));
+        }
         let decision = {
             let deciding = router::decide(
                 &self.config,
@@ -308,6 +332,21 @@ impl App {
             }
         };
         self.step(Event::TargetsReady)?;
+        if let Some(d) = &decision
+            && d.confidence >= self.config.jev.min_confidence
+            && let Some(app) = candidates.iter().find(|c| c.id == d.target_id)
+            && app.is_closed_app()
+            && let Some(app) = apps.iter().find(|a| a.name == app.app_name)
+        {
+            match open_for_text(app) {
+                Ok(mut target) => {
+                    target.info.id = d.target_id.clone();
+                    targets.push(target);
+                }
+                // The question below keeps the text.
+                Err(e) => tracing::warn!("{e:#}"),
+            }
+        }
 
         let chosen = decision
             .as_ref()
@@ -491,24 +530,24 @@ impl App {
         hud::show(View {
             status: "Send to which window? Say its number.".into(),
             text: text.to_owned(),
-            choices: names,
+            choices: names.clone(),
             cancel: "Cancel",
             ..View::default()
         });
-        let picked = self.wait_for_answer(choices.len(), vad).await?;
+        let picked = self.wait_for_answer(&names, vad).await?;
         Ok(choices[picked])
     }
 
-    /// Waits for a click or a spoken number, for as long as it takes. An error
+    /// Waits for a click or a spoken choice, for as long as it takes. An error
     /// when canceled.
-    async fn wait_for_answer(&self, choices: usize, vad: &mut Silero) -> Result<usize> {
+    async fn wait_for_answer(&self, choices: &[String], vad: &mut Silero) -> Result<usize> {
         let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
         loop {
             match hud::take_click() {
                 Some(Click::Cancel) => bail!("canceled"),
-                Some(Click::Choice(i)) if i < choices => {
+                Some(Click::Choice(i)) if i < choices.len() => {
                     tracing::info!("picked {} by click", i + 1);
                     return Ok(i);
                 }
@@ -523,7 +562,9 @@ impl App {
                     if wake::is_cancel(&text, &self.config) {
                         bail!("canceled by voice");
                     }
-                    if let Some(i) = phrases::choice(&text, choices) {
+                    let by_meaning = || self.judge.as_ref()?.picked(&text, choices);
+                    let number = phrases::choice(&text, choices.len());
+                    if let Some(i) = number.or_else(by_meaning) {
                         tracing::info!("picked {} by voice", i + 1);
                         return Ok(i);
                     }

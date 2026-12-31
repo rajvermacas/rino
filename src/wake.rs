@@ -8,8 +8,10 @@ use crate::{
     macos::{
         ax::{self, Focus},
         hud::{self, Click, View},
+        window::{self, Installed},
     },
     phrases::{self, Wake},
+    router::{self, Jev},
     sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
@@ -142,6 +144,23 @@ enum Ending {
     Mute(String),
     None,
     Abort,
+}
+
+/// Opens an app, with the cursor in an input where it has one.
+fn open(app: &Installed) {
+    tracing::info!("opening {}", app.name);
+    hud::show(View {
+        status: format!("Opening {}…", app.name),
+        is_busy: true,
+        ..View::default()
+    });
+    match window::open(app) {
+        Ok(app) => {
+            let focus = ax::focus_input(&app, Duration::from_secs(2));
+            tracing::info!("opened, ready for text: {}", focus.is_some());
+        }
+        Err(e) => tracing::warn!("{e:#}"),
+    }
 }
 
 /// One model often hears nothing in a single short word that the other gets.
@@ -447,6 +466,14 @@ impl<'a> Listener<'a> {
                         hud::mute();
                     }
                     Ending::None => {
+                        if draft.clips.is_empty()
+                            && let Some(judge) = judge
+                            && let Some(app) = self.app_to_open(judge, &text).await
+                        {
+                            open(&app);
+                            show(waiting.clone(), false, String::new());
+                            continue;
+                        }
                         let words = text.len();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
                         show(waiting.clone(), false, draft.text(""));
@@ -475,6 +502,22 @@ impl<'a> Listener<'a> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    /// The app that `said` asks to open, if it asks for nothing else.
+    async fn app_to_open(&mut self, judge: &Judge, said: &str) -> Option<Installed> {
+        if said.is_empty() || !self.config.jev.enabled || self.config.jev.on_this_mac {
+            return None;
+        }
+        let mut apps = window::installed_apps();
+        let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+        if !router::may_open_app(judge, said, &names) {
+            return None;
+        }
+        let jev = Jev::new(&self.config.jev).ok()?;
+        let app = jev.app_to_open(said, &names).await;
+        let app = app.inspect_err(|e| tracing::warn!("Jev: {e:#}")).ok()??;
+        Some(apps.swap_remove(app))
     }
 
     /// Sends `text`, the beginning of `draft`.

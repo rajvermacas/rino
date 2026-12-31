@@ -1,6 +1,7 @@
 //! Running apps, their stacking order, and bringing a target to the front.
 
 use super::ax::{Element, Target};
+use anyhow::{Result, bail, ensure};
 use core_foundation::{
     base::{CFType, TCFType},
     dictionary::CFDictionary,
@@ -13,6 +14,7 @@ use core_graphics::window::{
 };
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use std::{
+    path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -48,6 +50,64 @@ fn name(app: &NSRunningApplication) -> String {
     let name = file.or_else(|| app.localizedName());
     let name = name.map(|s| s.to_string()).unwrap_or_default();
     name.trim_end_matches(".app").to_owned()
+}
+
+/// An app on this Mac, running or not.
+pub struct Installed {
+    pub name: String,
+    path: PathBuf,
+}
+
+/// Where apps are. Safari is in the third.
+const APP_FOLDERS: &[&str] = &[
+    "/Applications",
+    "/System/Applications",
+    "/System/Volumes/Preboot/Cryptexes/App/System/Applications",
+];
+
+/// Every app in the usual folders and one folder below, except Rino.
+pub fn installed_apps() -> Vec<Installed> {
+    let entries = |folder: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect()
+    };
+    let is_app = |path: &PathBuf| path.extension().is_some_and(|e| e == "app");
+    let home = std::env::var_os("HOME").map(|home| Path::new(&home).join("Applications"));
+    let mut paths = vec![PathBuf::from("/System/Library/CoreServices/Finder.app")];
+    for folder in APP_FOLDERS.iter().map(PathBuf::from).chain(home) {
+        let (apps, others): (Vec<_>, Vec<_>) = entries(&folder).into_iter().partition(is_app);
+        paths.extend(apps);
+        paths.extend(others.iter().flat_map(|f| entries(f)).filter(is_app));
+    }
+    let mut apps: Vec<Installed> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_str()?.to_owned();
+            (name != "Rino").then_some(Installed { name, path })
+        })
+        .collect();
+    apps.sort_by(|a, b| a.name.cmp(&b.name));
+    apps.dedup_by(|a, b| a.name == b.name);
+    apps
+}
+
+/// Opens an app or brings it to the front, and waits until it is there.
+pub fn open(app: &Installed) -> Result<App> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(&app.path)
+        .status()?;
+    ensure!(status.success(), "couldn't open {}", app.name);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        let running = running_apps().into_iter().find(|a| a.name == app.name);
+        if let Some(running) = running
+            && Element::app(running.pid).flag("AXFrontmost") == Some(true)
+        {
+            return Ok(running);
+        }
+        sleep(Duration::from_millis(50));
+    }
+    bail!("{} didn't come to the front", app.name)
 }
 
 /// Process IDs of on-screen windows, frontmost first.

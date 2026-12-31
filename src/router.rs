@@ -148,6 +148,48 @@ pub struct Jev<'a> {
 /// Windows offered to Jev, most recent first.
 const MAX_OPTIONS: usize = 40;
 const NONE: &str = "none";
+const ALL: &str = "all";
+/// Apps offered besides, which would have to be opened first.
+const APP_ID: &str = "app-";
+
+/// Installed apps without a window among `windows`, as further candidates.
+pub fn closed_apps(apps: &[String], windows: &[Candidate]) -> Vec<Candidate> {
+    apps.iter()
+        .filter(|app| windows.iter().all(|w| w.app_name != **app))
+        .enumerate()
+        .map(|(i, app)| Candidate {
+            id: format!("{APP_ID}{i}"),
+            app_name: app.clone(),
+            bundle_id: String::new(),
+            window_title: String::new(),
+            ax_role: String::new(),
+            ax_label_or_placeholder: "app without an open window".into(),
+            is_editable: false,
+            is_focused: false,
+            recency_rank: usize::MAX,
+        })
+        .collect()
+}
+
+impl Candidate {
+    pub fn is_closed_app(&self) -> bool {
+        self.id.starts_with(APP_ID)
+    }
+}
+
+/// `text` from its second word on, its third, and so on.
+fn later_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.char_indices()
+        .zip(text.chars().skip(1))
+        .filter(|((_, a), b)| a.is_whitespace() && !b.is_whitespace())
+        .map(|((i, a), _)| &text[i + a.len_utf8()..])
+        .take(15)
+        .enumerate()
+}
+
+fn first_chars(text: &str, count: usize) -> String {
+    text.chars().take(count).collect()
+}
 
 impl<'a> Jev<'a> {
     pub fn new(config: &'a JevConfig) -> Result<Self> {
@@ -182,7 +224,9 @@ impl<'a> Jev<'a> {
     fn questions(&self, transcript: &str, candidates: &[Candidate]) -> Value {
         let mut windows: Map<String, Value> = candidates
             .iter()
+            .filter(|c| !c.is_closed_app())
             .take(MAX_OPTIONS)
+            .chain(candidates.iter().filter(|c| c.is_closed_app()))
             .map(|c| (c.id.clone(), c.display().into()))
             .collect();
         windows.insert(
@@ -195,6 +239,11 @@ impl<'a> Jev<'a> {
             .map(|(i, (instruction, _))| (format!("p{i}"), (*instruction).into()))
             .collect();
         parts.insert(NONE.into(), "No words do; all of it is the message".into());
+        let mut starts: Map<String, Value> = later_words(transcript)
+            .map(|(i, text)| (format!("w{i}"), first_chars(text, 60).into()))
+            .collect();
+        let all = format!("It is all text: {}", first_chars(transcript, 40));
+        starts.insert(ALL.into(), all.into());
         let mut body = json!({
             "state": {"dictation": transcript},
             "questions": {
@@ -210,12 +259,137 @@ impl<'a> Jev<'a> {
                                      type into, and are not part of the message itself?",
                     "criteria": parts,
                 },
+                "text": {
+                    "type": "choice",
+                    "instructions": "The speaker first says which app to use, then the text for \
+                                     it. Where does the text for the app begin? Words such as \
+                                     'and ask it to' or 'and write' do not belong to it.",
+                    "criteria": starts,
+                },
+                "kind": {
+                    "type": "choice",
+                    "instructions": "Someone speaks to a voice app that types what they say into \
+                                     apps. What does this ask for?",
+                    "criteria": {
+                        "type": "To type a text into an app that it names, after opening it: 'in \
+                                 Slack, tell the team...', 'open Notes and write...', 'ask \
+                                 ChatGPT what...'.",
+                        "open": "Only to open or go to an app: 'open Safari'.",
+                        "message": "Neither: it is all text to type where the speaker already \
+                                    is, even if it mentions an app: 'open Safari and check the \
+                                    login page', 'why is Slack slow?'.",
+                    },
+                },
             },
         });
         if !self.config.model.is_empty() {
             body["model"] = self.config.model.as_str().into();
         }
         body
+    }
+}
+
+/// Apps are matched by name only for sentences this short.
+const MAX_COMMAND_WORDS: usize = 12;
+
+fn which_app(apps: &[String]) -> Value {
+    let mut names: Map<String, Value> = apps
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (format!("a{i}"), name.as_str().into()))
+        .collect();
+    names.insert(
+        NONE.into(),
+        "None: no app from this list is asked for".into(),
+    );
+    json!({
+        "type": "choice",
+        "instructions": "Which app does the speaker ask to open or go to?",
+        "criteria": names,
+    })
+}
+
+fn app_index(choice: &str) -> Option<usize> {
+    choice.strip_prefix('a')?.parse().ok()
+}
+
+/// Whether `said` may be a command to open one of `apps`. This model often takes a
+/// message for a command, so `Jev::app_to_open` has to confirm it. It keeps most of
+/// what is dictated from being sent for that.
+pub fn may_open_app(judge: &Judge, said: &str, apps: &[String]) -> bool {
+    if said.split_whitespace().count() > MAX_COMMAND_WORDS {
+        return false;
+    }
+    let state = json!({"said": said});
+    let answer = |question: Value| {
+        let mut answers = judge.ask(&state, &json!({"q": question}), LOCAL_PATIENCE)?;
+        Some(answers["q"].take())
+    };
+    let Some(app) = answer(which_app(apps))
+        .and_then(|a| app_index(a["choice"].as_str()?))
+        .and_then(|i| apps.get(i))
+    else {
+        return false;
+    };
+    let is_command = json!({
+        "type": "choice",
+        "instructions": "What does the speaker want?",
+        "criteria": {
+            "open": format!(
+                "Only to have {app} on the screen now: 'open {app}', 'go to {app}', 'navigate \
+                 to {app}', 'take me to {app}', '{app} kholo'."
+            ),
+            "message": format!(
+                "Anything else: a task with more steps, such as 'open {app} and check the \
+                 page', a question or a fact about {app}, such as '{app} is slow', or a rule, \
+                 such as 'when I say open {app}, it should open'."
+            ),
+        },
+    });
+    answer(is_command)
+        .and_then(|a| a["probabilities"]["open"].as_f64())
+        .is_some_and(|p| p >= 0.45)
+}
+
+impl Jev<'_> {
+    /// Which of `apps` to open, if `said` is nothing but a command to do that.
+    pub async fn app_to_open(&self, said: &str, apps: &[String]) -> Result<Option<usize>> {
+        let mut body = json!({
+            "state": {"said": said},
+            "questions": {
+                "app": which_app(apps),
+                "kind": {
+                    "type": "choice",
+                    "instructions": "Someone speaks to a voice app that types what they say and \
+                                     can also open apps. Is this sentence a command to open an \
+                                     app, or text to type?",
+                    "criteria": {
+                        "open": "A command that only asks to open or go to one app now, however \
+                                 the app's name is spelled: 'open Safari', 'navigate to Chrome', \
+                                 'go to text edit', 'take me to Notes', 'Brave kholo'.",
+                        "message": "Text to type: a task with more steps, such as 'open Safari \
+                                    and check the login page', a request about a project, such \
+                                    as 'open the settings file', 'navigate to the login tab' or \
+                                    'add a button that opens Maps', a question, a fact, such as \
+                                    'I opened Chrome', or a rule.",
+                    },
+                },
+            },
+        });
+        if !self.config.model.is_empty() {
+            body["model"] = self.config.model.as_str().into();
+        }
+        let reply = self.ask(&body).await?;
+        let app = Choice::deserialize(&reply["answers"]["app"])?;
+        let kind = Choice::deserialize(&reply["answers"]["kind"])?;
+        tracing::info!(
+            "a command? {} {:.2}, {:.2}",
+            kind.choice,
+            kind.confidence,
+            app.confidence
+        );
+        let is_command = kind.choice == "open" && kind.confidence >= 0.2 && app.confidence >= 0.5;
+        Ok(app_index(&app.choice).filter(|&i| is_command && i < apps.len()))
     }
 }
 
@@ -261,24 +435,45 @@ fn parse_answers(
         candidates.iter().any(|c| c.id == target.choice),
         "Jev chose a window that doesn't exist"
     );
-    let instruction = answer("instruction")?;
+    let (instruction, text, kind) = (answer("instruction")?, answer("text")?, answer("kind")?);
+    tracing::info!(
+        "Jev: {} {:.2}, instruction {} {:.2}, text {} {:.2}, {} {:.2}",
+        target.choice,
+        target.confidence,
+        instruction.choice,
+        instruction.confidence,
+        text.choice,
+        text.confidence,
+        kind.choice,
+        kind.confidence
+    );
+    // It names some window for most texts, so the other answers have to agree.
+    if kind.choice != "type" && kind.confidence >= 0.7 {
+        return Ok(None);
+    }
     let splits = phrases::instruction_splits(transcript);
     let split = instruction
         .choice
         .strip_prefix('p')
         .and_then(|i| splits.get(i.parse::<usize>().ok()?));
-    let (confidence, message) = match split {
-        Some((_, message)) => (
-            target.confidence.min(instruction.confidence),
-            (instruction.confidence >= min_confidence).then(|| (*message).to_owned()),
-        ),
-        None => (0.0, None),
-    };
-    Ok(Some(Decision {
+    let split = |min| split.filter(|_| instruction.confidence >= min);
+    let is_last = |s: &&(&str, &str)| transcript.trim_end().ends_with(s.0);
+    let start = text
+        .choice
+        .strip_prefix('w')
+        .and_then(|i| later_words(transcript).nth(i.parse().ok()?))
+        .filter(|_| text.confidence >= 0.5);
+    let message = split(0.8)
+        .filter(is_last)
+        .map(|s| s.1)
+        .or(start.map(|(_, text)| text))
+        .or(split(min_confidence).map(|s| s.1));
+    // Without words that say where to type, the speaker named no window.
+    Ok(message.map(|message| Decision {
         target_id: target.choice,
-        confidence,
+        confidence: target.confidence,
         reason: "chosen by Jev".into(),
-        message,
+        message: Some(message.to_owned()),
     }))
 }
 
@@ -444,7 +639,7 @@ pub async fn decide(
         };
         match answer {
             Ok(None) => {}
-            Ok(decision) => return Ok(decision),
+            Ok(Some(d)) => return Ok(Some(prefer_current(config, d, candidates))),
             Err(e) => {
                 tracing::warn!("Jev failed: {e:#}");
                 return Ok(None);
@@ -453,6 +648,27 @@ pub async fn decide(
     }
     let alias = spoken.or(pinned);
     Rules { config, alias }.route(transcript, candidates).await
+}
+
+/// If it is unsure which window of the app the speaker is in was meant, it is the
+/// one they are in.
+fn prefer_current(config: &Config, decision: Decision, candidates: &[Candidate]) -> Decision {
+    let chosen = candidates.iter().find(|c| c.id == decision.target_id);
+    let current = candidates.iter().find(|c| c.is_focused);
+    match (chosen, current) {
+        (Some(chosen), Some(current))
+            if decision.confidence < config.jev.min_confidence
+                && chosen.app_name == current.app_name =>
+        {
+            Decision {
+                target_id: current.id.clone(),
+                confidence: 1.0,
+                reason: "the window of that app you are in".into(),
+                message: decision.message,
+            }
+        }
+        _ => decision,
+    }
 }
 
 /// Tier 3: whether to go ahead after a preview, rather than hold and ask.
@@ -575,10 +791,14 @@ mod tests {
         }
     }
 
-    fn answers(window: (&str, f64), part: (&str, f64)) -> Value {
+    fn answers(window: (&str, f64), part: (&str, f64), start: (&str, f64), kind: &str) -> Value {
+        let answer =
+            |(choice, confidence): (&str, f64)| json!({"choice": choice, "confidence": confidence});
         json!({"answers": {
-            "target": {"type": "choice", "choice": window.0, "confidence": window.1},
-            "instruction": {"type": "choice", "choice": part.0, "confidence": part.1},
+            "target": answer(window),
+            "instruction": answer(part),
+            "text": answer(start),
+            "kind": answer((kind, 0.9)),
         }})
     }
 
@@ -586,29 +806,73 @@ mod tests {
     fn jev_answers_become_decisions() {
         let text = "Put this in Slack, hello team";
         let all = windows();
-        let parse = |reply: &Value| parse_answers(reply, text, &all, 0.55);
+        let parse = |reply: &Value| parse_answers(reply, text, &all, 0.55).unwrap();
+        let (slack, all_text) = (("slack", 0.9), ("all", 0.9));
 
-        let d = parse(&answers(("slack", 0.9), ("p0", 0.8)))
-            .unwrap()
-            .unwrap();
-        assert_eq!((d.target_id.as_str(), d.confidence), ("slack", 0.8));
+        let d = parse(&answers(slack, ("p0", 0.8), all_text, "type")).unwrap();
+        assert_eq!((d.target_id.as_str(), d.confidence), ("slack", 0.9));
         assert_eq!(d.message.as_deref(), Some("hello team"));
+        let d = parse(&answers(slack, ("none", 0.8), ("w4", 0.8), "type")).unwrap();
+        assert_eq!(d.message.as_deref(), Some("team"));
 
-        assert_eq!(parse(&answers(("none", 0.9), ("p0", 0.8))).unwrap(), None);
+        let none = answers(("none", 0.9), ("p0", 0.8), all_text, "type");
+        assert_eq!(parse(&none), None);
+        // An app that the message is only about.
+        let topic = answers(slack, ("p0", 0.8), ("w4", 0.8), "message");
+        assert_eq!(parse(&topic), None);
 
-        // Unsure which words are the instruction: keep them all, and ask.
+        // No words say where to type, so it is for the window they are in.
         for part in [("p0", 0.4), ("none", 0.9), ("p99", 0.9)] {
-            let d = parse(&answers(("slack", 0.9), part)).unwrap().unwrap();
-            assert!(d.confidence < 0.55 && d.message.is_none(), "{part:?}");
+            let reply = answers(slack, part, all_text, "type");
+            assert_eq!(parse(&reply), None, "{part:?}");
         }
+    }
+
+    #[test]
+    fn an_unsure_choice_within_the_current_app_is_the_current_window() {
+        let config = Config::parse("").unwrap();
+        let mut all = windows();
+        all[0].is_focused = true;
+        all[1].app_name = all[0].app_name.clone();
+        all[2].app_name = "Another".into();
+        let choose = |i: usize, confidence| {
+            let decision = Decision {
+                target_id: all[i].id.clone(),
+                confidence,
+                reason: String::new(),
+                message: None,
+            };
+            prefer_current(&config, decision, &all).target_id
+        };
+        assert_eq!(choose(1, 0.4), all[0].id);
+        assert_eq!(choose(1, 0.9), all[1].id);
+        assert_eq!(choose(2, 0.4), all[2].id);
+    }
+
+    #[test]
+    fn words_before_a_message_can_be_an_instruction_that_follows() {
+        let text = "Fix it. Write this in Slack.";
+        let reply = answers(("slack", 0.9), ("p1", 0.9), ("w1", 0.6), "type");
+        let d = parse_answers(&reply, text, &windows(), 0.55).unwrap();
+        assert_eq!(d.unwrap().message.as_deref(), Some("Fix it."));
+    }
+
+    #[test]
+    fn only_apps_without_a_window_are_offered_besides() {
+        let mut open = windows();
+        open[0].app_name = "Notes".into();
+        let closed = closed_apps(&["Mail".into(), "Notes".into()], &open);
+        let names: Vec<_> = closed.iter().map(|c| c.app_name.as_str()).collect();
+        assert_eq!(names, ["Mail"]);
+        assert!(closed[0].is_closed_app() && !open[0].is_closed_app());
     }
 
     #[test]
     fn bad_jev_answers_are_refused() {
         let all = windows();
         for bad in [
-            answers(("nope", 0.9), ("p0", 0.9)),
-            answers(("slack", 7.0), ("p0", 0.9)),
+            answers(("nope", 0.9), ("p0", 0.9), ("all", 0.9), "type"),
+            answers(("slack", 7.0), ("p0", 0.9), ("all", 0.9), "type"),
             json!({"answers": {}}),
             json!("slack"),
         ] {

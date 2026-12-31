@@ -24,6 +24,11 @@ remark, Rino asks: say "yes" or "no", or keep talking to go on. The model is not
 `jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
 (only `8bit` is needed). It uses about 1 GB of memory.
 
+Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
+the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
+the app if needed and types only the message. The model on this Mac picks out possible
+commands and Jev on OpenRouter confirms them, so this needs both.
+
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 

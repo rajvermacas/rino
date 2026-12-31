@@ -174,7 +174,12 @@ fn main() -> Result<()> {
         Command::Route { text } => {
             require_accessibility()?;
             let handles = ax::scrape();
-            let targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
+            let mut targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
+            if !config.jev.on_this_mac {
+                let apps = macos::window::installed_apps();
+                let names: Vec<_> = apps.into_iter().map(|a| a.name).collect();
+                targets.extend(router::closed_apps(&names, &targets));
+            }
             let (alias, text) = phrases::split_alias(&text, &config);
             let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
             // It takes a moment to load.
@@ -191,6 +196,12 @@ fn main() -> Result<()> {
                 println!("no decision: would ask");
                 return Ok(());
             };
+            let app = targets.iter().find(|c| c.id == decision.target_id);
+            if let Some(app) = app.filter(|c| c.is_closed_app()) {
+                println!("would open {} ({:.2})", app.app_name, decision.confidence);
+                println!("text: {:?}", decision.message.unwrap_or(text));
+                return Ok(());
+            }
             let target = handles
                 .iter()
                 .find(|t| t.info.id == decision.target_id)

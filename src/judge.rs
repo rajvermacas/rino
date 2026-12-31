@@ -127,6 +127,39 @@ impl Judge {
         verdict
     }
 
+    /// Which of the numbered `choices` the speaker picks by saying `said`.
+    pub fn picked(&self, said: &str, choices: &[String]) -> Option<usize> {
+        const POSITIONS: [&str; 5] = [
+            "'first', 'one', 'pehla'",
+            "'second', 'two', 'doosra'",
+            "'third', 'three', 'teesra'",
+            "'fourth', 'four', 'chautha'",
+            "'fifth', 'five', 'paanchva'",
+        ];
+        let mut options = serde_json::Map::new();
+        for (i, (name, position)) in choices.iter().zip(POSITIONS).enumerate() {
+            let is_last = i + 1 == choices.len();
+            let last = if is_last { " or 'last'" } else { "" };
+            let text = format!("They say {position}{last}, or name this: {name}");
+            options.insert(format!("n{}", i + 1), text.into());
+        }
+        options.insert(
+            "none".into(),
+            "Something else: a question, a thought or a new message".into(),
+        );
+        let question = json!({
+            "type": "choice",
+            "instructions": "The speaker sees a numbered list and is asked which one. Which one \
+                             does the answer pick?",
+            "criteria": options,
+        });
+        let answers = self.ask(&json!({"answer": said}), &json!({"q": question}), PATIENCE)?;
+        let choice = answers["q"]["choice"].as_str()?;
+        let is_sure = answers["q"]["probabilities"][choice].as_f64()? >= 0.4;
+        let number: usize = choice.strip_prefix('n')?.parse().ok()?;
+        (is_sure && number <= choices.len()).then(|| number - 1)
+    }
+
     /// How likely `option` is the answer to `question`. `None` if the model is
     /// starting, busy or gone.
     fn probability(&self, state: &Value, question: &Value, option: &str) -> Option<f64> {
@@ -337,6 +370,14 @@ mod tests {
     fn model_recognises_closing_remarks() {
         let judge = Judge::start(&crate::config::data_dir().unwrap().join("jev-style")).unwrap();
         thread::sleep(Duration::from_secs(4));
+        let windows = ["Visual Studio Code", "OpenCode", "Notes"].map(String::from);
+        for (said, picked) in [
+            ("The second one.", Some(1)),
+            ("Notes.", Some(2)),
+            ("Let me think.", None),
+        ] {
+            assert_eq!(judge.picked(said, &windows), picked, "{said}");
+        }
         let sent = |text| judge.strip(text).filter(|r| r.is_sure).map(|r| r.before);
         assert_eq!(
             sent("Fix the parser bug. The prompt is completed."),
