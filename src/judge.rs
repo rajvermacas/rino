@@ -234,7 +234,8 @@ fn ending_in_context() -> Value {
                          finished and should be sent now, or are they part of the message itself?",
         "criteria": {
             "send": "The last words are a closing remark: the speaker says they are done, or \
-                     asks to send the message now, possibly misheard, such as 'yeh dan' for \
+                     asks to send the message now, \
+                     such as 'send it', possibly misheard, such as 'yeh dan' for \
                      'yeah done'.",
             "keep": "The last words belong to the message, or the speaker has not finished.",
         },
@@ -250,11 +251,13 @@ fn ending_or_talk() -> Value {
         "criteria": {
             "send": "Used to end the dictation: the last words stand alone and only say that the \
                      speaker is done or that the message should be sent, such as 'yeah done', \
-                     'send it now', 'the prompt is completed', 'ab bhej do', or misheard, 'yeh \
+                     'send it', 'send it now', 'send the \
+                     prompt', 'the prompt is completed', 'ab bhej do', or misheard, 'yeh \
                      dan'.",
             "keep": "Say something: a request, a question, a fact, an unfinished thought, or \
                      words about such phrases, such as 'whenever I use the stop phrase', 'when I \
-                     say yeah done', 'I said send it and nothing happened', 'is it done?', 'send \
+                     say yeah done', 'it did not send when I \
+                     asked', 'is it done?', 'send \
                      it to Dana'.",
         },
     })
