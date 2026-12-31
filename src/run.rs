@@ -74,6 +74,27 @@ pub struct App {
     state: State,
 }
 
+/// Where a message may go: the inputs of the window that the speaker is in, and the
+/// windows that `alias` stands for. The local model gets every window, because it
+/// isn't good enough at picking one of all apps.
+pub fn possible_targets(
+    config: &Config,
+    window: Option<&ax::Focus>,
+    alias: Option<&str>,
+) -> Vec<Target> {
+    let mut targets = window.map(ax::Focus::targets).unwrap_or_default();
+    let alias = alias.and_then(|a| config.aliases.get(a));
+    if alias.is_some() || config.jev.on_this_mac {
+        targets.extend(ax::scrape().into_iter().filter_map(|mut t| {
+            let is_meant = alias.is_none_or(|a| router::alias_matches(a, &t.info));
+            let is_listed = window.is_some_and(|w| w.is_in(&t.window)) && t.info.is_editable;
+            t.info.is_focused = false;
+            (is_meant && !is_listed).then_some(t)
+        }));
+    }
+    targets
+}
+
 /// Opens an app and returns the input that has the cursor.
 fn open_for_text(app: &window::Installed) -> Result<Target> {
     tracing::info!("opening {}", app.name);
@@ -85,10 +106,8 @@ fn open_for_text(app: &window::Installed) -> Result<Target> {
     let running = window::open(app)?;
     let focus = ax::focus_input(&running, Duration::from_secs(8))
         .with_context(|| format!("{} has no text box to type in", app.name))?;
-    let mut targets = ax::scrape();
-    focus.mark(&mut targets);
+    let mut targets = focus.targets().into_iter();
     targets
-        .into_iter()
         .find(|t| t.info.is_focused)
         .with_context(|| format!("lost the text box of {}", app.name))
 }
@@ -143,10 +162,7 @@ impl App {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
             } else {
-                tracing::info!(
-                    "listening: finish with {:?} to send",
-                    self.config.stop_phrase
-                );
+                tracing::info!("listening: finish with \"send it\" to send");
             }
             let (audio, input) = match resume.take() {
                 Some(r) => {
@@ -266,16 +282,20 @@ impl App {
             cancel: "Cancel",
             ..View::default()
         });
-        let mut targets = ax::scrape();
-        if let Some(focus) = started_in {
-            focus.mark(&mut targets);
-        }
         let pinned = pin::current(&self.config)?;
+        let alias = message.alias.as_deref().or(pinned.as_deref());
+        // Without the start phrase it is known where the speaker began.
+        let mut targets = possible_targets(&self.config, started_in, alias);
+        if targets.is_empty() {
+            tracing::info!("no text box where the speaker began, trying the window in front");
+            targets = possible_targets(&self.config, ax::focus().as_ref(), alias);
+        }
+        tracing::info!("{} text boxes to choose from", targets.len());
         let mut candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
         let apps = window::installed_apps();
         if !self.config.jev.on_this_mac {
             let names: Vec<_> = apps.iter().map(|a| a.name.clone()).collect();
-            candidates.extend(router::closed_apps(&names, &candidates));
+            candidates.extend(router::app_choices(&names));
         }
         let decision = {
             let deciding = router::decide(
@@ -333,9 +353,8 @@ impl App {
         };
         self.step(Event::TargetsReady)?;
         if let Some(d) = &decision
-            && d.confidence >= self.config.jev.min_confidence
             && let Some(app) = candidates.iter().find(|c| c.id == d.target_id)
-            && app.is_closed_app()
+            && app.is_app()
             && let Some(app) = apps.iter().find(|a| a.name == app.app_name)
         {
             match open_for_text(app) {
@@ -348,6 +367,10 @@ impl App {
             }
         }
 
+        if targets.is_empty() {
+            // Nowhere to type in this window, so ask for another.
+            targets = ax::scrape();
+        }
         let chosen = decision
             .as_ref()
             .and_then(|d| targets.iter().find(|t| t.info.id == d.target_id))

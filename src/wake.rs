@@ -342,7 +342,7 @@ impl<'a> Listener<'a> {
         started_in: &mut Option<Focus>,
         mut audio: Option<Vec<f32>>,
     ) -> Result<Message> {
-        let waiting = format!("Say “{}” to send", self.config.stop_phrase);
+        let waiting = "Say “send it” to send".to_owned();
         let mut next_refresh = Instant::now();
         let mut was_speaking = false;
         // Speech that Hex is recording by itself must not be sent twice.

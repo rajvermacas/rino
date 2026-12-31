@@ -1,7 +1,7 @@
 //! Accessibility: which windows and text inputs exist, and which are editable.
 
 use super::window::App;
-use crate::router::Candidate;
+use crate::router::{self, Candidate};
 use accessibility_sys as sys;
 use core_foundation::{
     array::CFArray,
@@ -29,11 +29,25 @@ const TERMINALS: &[&str] = &[
     "com.github.wez.wezterm",
 ];
 /// Limits on looking for inputs in a window that isn't focused.
-const SEARCH_NODES: usize = 400;
-const SEARCH_TIME: Duration = Duration::from_millis(200);
+const OTHER_WINDOW: Limits = Limits {
+    inputs: 3,
+    nodes: 400,
+    time: Duration::from_millis(200),
+};
+/// The same for the window the speaker is in, where the choice is among them.
+const THIS_WINDOW: Limits = Limits {
+    inputs: 12,
+    nodes: 3000,
+    time: Duration::from_millis(400),
+};
 /// How long an Electron app gets to describe its window.
 const ELECTRON_WAIT: Duration = Duration::from_millis(800);
-const INPUTS_PER_WINDOW: usize = 3;
+
+struct Limits {
+    inputs: usize,
+    nodes: usize,
+    time: Duration,
+}
 
 fn is_terminal(bundle_id: &str) -> bool {
     TERMINALS.contains(&bundle_id)
@@ -185,13 +199,13 @@ impl Element {
 
     /// Editable inputs under this window, nearest first. Toolbars are skipped:
     /// a browser's address bar is not where a prompt belongs.
-    fn inputs(&self, bundle_id: &str) -> Vec<Self> {
-        let deadline = Instant::now() + SEARCH_TIME;
+    fn inputs(&self, bundle_id: &str, limits: &Limits) -> Vec<Self> {
+        let deadline = Instant::now() + limits.time;
         let mut queue = VecDeque::from([self.clone()]);
         let mut found = Vec::new();
-        for _ in 0..SEARCH_NODES {
+        for _ in 0..limits.nodes {
             let Some(node) = queue.pop_front() else { break };
-            if found.len() == INPUTS_PER_WINDOW || Instant::now() > deadline {
+            if found.len() == limits.inputs || Instant::now() > deadline {
                 break;
             }
             if node.text("AXRole").as_deref() == Some("AXToolbar") {
@@ -233,65 +247,77 @@ impl Target {
     }
 }
 
-/// The input that had the keyboard at some moment, such as when the speaker began.
+/// The window in front and, if typing would land in one, its input.
 pub struct Focus {
-    pid: i32,
-    bundle_id: String,
+    app: App,
     window: Element,
-    input: Element,
+    input: Option<Element>,
 }
 
-/// `None` if typing now would land in no input.
+/// `None` if the app in front has no window.
 pub fn focus() -> Option<Focus> {
     let app = super::window::running_apps()
         .into_iter()
         .find(|a| Element::app(a.pid).flag("AXFrontmost") == Some(true))?;
     let element = Element::app(app.pid);
     Some(Focus {
-        pid: app.pid,
         window: element.element("AXFocusedWindow")?,
         input: element
             .element("AXFocusedUIElement")
-            .filter(|e| e.is_editable(&app.bundle_id))?,
-        bundle_id: app.bundle_id,
+            .filter(|e| e.is_editable(&app.bundle_id)),
+        app,
     })
 }
 
 impl Focus {
-    /// Makes this the focused one of `targets`, wherever the keyboard is now. If
-    /// it is gone, none of them is, so that the user gets asked.
-    pub fn mark(&self, targets: &mut Vec<Target>) {
-        let in_window: Vec<usize> = (0..targets.len())
-            .filter(|&i| targets[i].pid == self.pid && targets[i].window == self.window)
-            .collect();
-        let same = |i: &&usize| targets[**i].input.as_ref() == Some(&self.input);
-        let mut chosen = in_window.iter().find(same).copied();
-        if chosen.is_none()
-            && let Some(&i) = in_window.first()
-        {
-            if self.input.is_editable(&self.bundle_id) {
-                // Only a few inputs of each window are listed.
-                let mut target = targets[i].clone();
-                target.info.id += "-start";
-                target.info.ax_role = self.input.text("AXRole").unwrap_or_default();
-                target.info.ax_label_or_placeholder = self.input.label();
-                target.info.is_editable = true;
-                target.input = Some(self.input.clone());
-                targets.push(target);
-                chosen = Some(targets.len() - 1);
-            } else {
-                // Web pages replace their inputs now and then.
-                let mut inputs = in_window.iter().filter(|&&i| targets[i].info.is_editable);
-                let focused = in_window.iter().find(|&&i| targets[i].info.is_focused);
-                chosen = focused.copied().or(match (inputs.next(), inputs.next()) {
-                    (Some(&only), None) => Some(only),
-                    _ => None,
-                });
-            }
+    pub fn is_in(&self, window: &Element) -> bool {
+        self.window == *window
+    }
+
+    /// The inputs of this window. The one that had the cursor comes first and is the
+    /// focused one, wherever the keyboard is now. A window's only input counts too.
+    pub fn targets(&self) -> Vec<Target> {
+        let bundle_id = &self.app.bundle_id;
+        let app = Element::app(self.app.pid);
+        // Web pages replace their inputs now and then, so look again if it is gone.
+        let input = self.input.clone().filter(|i| i.is_editable(bundle_id));
+        let input = input.or_else(|| {
+            let is_same = app.element("AXFocusedWindow").as_ref() == Some(&self.window);
+            app.element("AXFocusedUIElement")
+                .filter(|e| is_same && e.is_editable(bundle_id))
+        });
+        // Electron apps leave out their inputs until asked, other apps ignore it.
+        app.set_flag("AXManualAccessibility", true);
+        let deadline = Instant::now() + ELECTRON_WAIT;
+        let mut inputs = self.window.inputs(bundle_id, &THIS_WINDOW);
+        while input.is_none() && inputs.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+            inputs = self.window.inputs(bundle_id, &THIS_WINDOW);
         }
-        for (i, target) in targets.iter_mut().enumerate() {
-            target.info.is_focused = Some(i) == chosen;
-        }
+        inputs.retain(|i| Some(i) != input.as_ref());
+        let has_cursor = input.is_some() || inputs.len() == 1;
+        let title = self.window.text("AXTitle").unwrap_or_default();
+        input
+            .into_iter()
+            .chain(inputs)
+            .enumerate()
+            .map(|(i, input)| Target {
+                info: Candidate {
+                    id: format!("{}{i}", router::BOX_ID),
+                    app_name: self.app.name.clone(),
+                    bundle_id: bundle_id.clone(),
+                    window_title: title.clone(),
+                    ax_role: input.text("AXRole").unwrap_or_default(),
+                    ax_label_or_placeholder: input.label(),
+                    is_editable: true,
+                    is_focused: i == 0 && has_cursor,
+                    recency_rank: 0,
+                },
+                pid: self.app.pid,
+                window: self.window.clone(),
+                input: Some(input),
+            })
+            .collect()
     }
 }
 
@@ -309,7 +335,7 @@ pub fn focus_input(app: &App, patience: Duration) -> Option<Focus> {
             thread::sleep(Duration::from_millis(100));
             continue;
         }
-        if let Some(focus) = focus().filter(|f| f.pid == app.pid) {
+        if let Some(focus) = focus().filter(|f| f.app.pid == app.pid && f.input.is_some()) {
             return Some(focus);
         }
         if Instant::now() > own_choice
@@ -397,7 +423,7 @@ fn windows(pid: i32, bundle_id: &str) -> Vec<(Element, Option<Element>, bool)> {
         match &focused_input {
             Some(input) if has_focus => out.push((window, Some(input.clone()), is_front)),
             _ => {
-                let inputs = window.inputs(bundle_id);
+                let inputs = window.inputs(bundle_id, &OTHER_WINDOW);
                 if inputs.is_empty() || (has_focus && is_front) {
                     out.push((window.clone(), None, has_focus && is_front));
                 }

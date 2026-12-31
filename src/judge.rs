@@ -22,6 +22,7 @@ const ASK_FROM: f64 = 0.55;
 const SEND_FROM: f64 = 0.65;
 /// Closing remarks are short. A longer sentence more likely quotes one.
 const MAX_WORDS: usize = 6;
+const MAX_ANSWER_WORDS: usize = 4;
 /// How many sentences before the last one the model sees.
 const CONTEXT: usize = 5;
 
@@ -129,6 +130,10 @@ impl Judge {
 
     /// Which of the numbered `choices` the speaker picks by saying `said`.
     pub fn picked(&self, said: &str, choices: &[String]) -> Option<usize> {
+        // Longer than an answer, it is the next message.
+        if said.split_whitespace().count() > MAX_ANSWER_WORDS {
+            return None;
+        }
         const POSITIONS: [&str; 5] = [
             "'first', 'one', 'pehla'",
             "'second', 'two', 'doosra'",

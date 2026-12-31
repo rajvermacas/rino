@@ -23,7 +23,7 @@ start_phrase_alone = [
     "here i know", "here we know", "hey you know", "hey we know", "hey i know",
     "here you know", "pay rhino", "we know", "why no",
 ]
-# The phrase that the panel suggests. Without require_start_phrase, only the model on
+# Without require_start_phrase, only the model on
 # this Mac decides whether you have finished, so the phrases below do nothing. With
 # require_start_phrase it must also be Hex's own stop phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
@@ -117,9 +117,9 @@ restore_clipboard_delay_ms = 600
 submit_delay_ms = 250
 
 # Jev, a small decision model, works out where you want the text from what you
-# say: "write it in my Claude Code session in VS Code, fix the login bug". Those
+# say: "in OpenCode, fix the login bug" or "in the search box, shoes". Those
 # routing words are removed before pasting. OpenRouter receives each dictation
-# plus the app names and window titles of your open windows. `rino --local` uses
+# plus the names of your apps and of the text boxes in the current window. `rino --local` uses
 # the jev-style model on this Mac instead of the url, model and api_key_env here.
 [jev]
 enabled = true

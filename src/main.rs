@@ -173,14 +173,16 @@ fn main() -> Result<()> {
         }
         Command::Route { text } => {
             require_accessibility()?;
-            let handles = ax::scrape();
+            let (alias, text) = phrases::split_alias(&text, &config);
+            let pinned = pin::current(&config)?;
+            let named = alias.as_deref().or(pinned.as_deref());
+            let handles = run::possible_targets(&config, ax::focus().as_ref(), named);
             let mut targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
             if !config.jev.on_this_mac {
                 let apps = macos::window::installed_apps();
                 let names: Vec<_> = apps.into_iter().map(|a| a.name).collect();
-                targets.extend(router::closed_apps(&names, &targets));
+                targets.extend(router::app_choices(&names));
             }
-            let (alias, text) = phrases::split_alias(&text, &config);
             let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
             // It takes a moment to load.
             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -188,7 +190,7 @@ fn main() -> Result<()> {
                 &config,
                 judge.as_ref(),
                 alias.as_deref(),
-                pin::current(&config)?.as_deref(),
+                pinned.as_deref(),
                 &text,
                 &targets,
             ))?;
@@ -197,7 +199,7 @@ fn main() -> Result<()> {
                 return Ok(());
             };
             let app = targets.iter().find(|c| c.id == decision.target_id);
-            if let Some(app) = app.filter(|c| c.is_closed_app()) {
+            if let Some(app) = app.filter(|c| c.is_app()) {
                 println!("would open {} ({:.2})", app.app_name, decision.confidence);
                 println!("text: {:?}", decision.message.unwrap_or(text));
                 return Ok(());

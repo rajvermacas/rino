@@ -6,7 +6,7 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
 
-Just talk, then say **"yeah done"**. A panel shows all you have said so far, with
+Just talk, then say **"send it"** or "yeah done". A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
 chooses the window, pastes the text and presses Return, without waiting. Until it
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
@@ -91,8 +91,11 @@ inside Rino, turns it into text; Rino keeps the text of up to 30 minutes of unse
 speech in memory. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 
-Each finished dictation is sent to OpenRouter with the app names and window titles
-of your open windows, unless you name an alias ("Hey Claude"), pass `--local`, set
+A message goes to the text box where you began speaking. To use another box of that
+window or another app, name it ("In the search box, ..."), or open the app first.
+
+Each finished dictation is sent to OpenRouter with the names of your apps and of the
+text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set
 `on_this_mac = true` under `[jev]`, or turn Jev off.
 
 ## Third-party code

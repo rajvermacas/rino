@@ -149,13 +149,15 @@ pub struct Jev<'a> {
 const MAX_OPTIONS: usize = 40;
 const NONE: &str = "none";
 const ALL: &str = "all";
-/// Apps offered besides, which would have to be opened first.
+/// Apps offered besides, which are opened or brought to the front first.
 const APP_ID: &str = "app-";
 
-/// Installed apps without a window among `windows`, as further candidates.
-pub fn closed_apps(apps: &[String], windows: &[Candidate]) -> Vec<Candidate> {
+/// Inputs of the window that the speaker is in.
+pub const BOX_ID: &str = "box-";
+
+/// Apps as further candidates. They stand for the window in front of theirs.
+pub fn app_choices(apps: &[String]) -> Vec<Candidate> {
     apps.iter()
-        .filter(|app| windows.iter().all(|w| w.app_name != **app))
         .enumerate()
         .map(|(i, app)| Candidate {
             id: format!("{APP_ID}{i}"),
@@ -163,7 +165,7 @@ pub fn closed_apps(apps: &[String], windows: &[Candidate]) -> Vec<Candidate> {
             bundle_id: String::new(),
             window_title: String::new(),
             ax_role: String::new(),
-            ax_label_or_placeholder: "app without an open window".into(),
+            ax_label_or_placeholder: String::new(),
             is_editable: false,
             is_focused: false,
             recency_rank: usize::MAX,
@@ -172,7 +174,21 @@ pub fn closed_apps(apps: &[String], windows: &[Candidate]) -> Vec<Candidate> {
 }
 
 impl Candidate {
-    pub fn is_closed_app(&self) -> bool {
+    /// How Jev sees it.
+    fn option(&self) -> String {
+        let label: String = self.ax_label_or_placeholder.chars().take(60).collect();
+        if self.is_app() {
+            format!("The app {}", self.app_name)
+        } else if !self.id.starts_with(BOX_ID) {
+            self.display()
+        } else if label.is_empty() {
+            "A text box without a name in the current window".into()
+        } else {
+            format!("The text box “{label}” in the current window")
+        }
+    }
+
+    pub fn is_app(&self) -> bool {
         self.id.starts_with(APP_ID)
     }
 }
@@ -224,14 +240,14 @@ impl<'a> Jev<'a> {
     fn questions(&self, transcript: &str, candidates: &[Candidate]) -> Value {
         let mut windows: Map<String, Value> = candidates
             .iter()
-            .filter(|c| !c.is_closed_app())
+            .filter(|c| !c.is_app())
             .take(MAX_OPTIONS)
-            .chain(candidates.iter().filter(|c| c.is_closed_app()))
-            .map(|c| (c.id.clone(), c.display().into()))
+            .chain(candidates.iter().filter(|c| c.is_app()))
+            .map(|c| (c.id.clone(), c.option().into()))
             .collect();
         windows.insert(
             NONE.into(),
-            "The dictation does not say which app or window it should be typed into".into(),
+            "The dictation does not say which app or text box it should be typed into".into(),
         );
         let mut parts: Map<String, Value> = phrases::instruction_splits(transcript)
             .iter()
@@ -249,20 +265,20 @@ impl<'a> Jev<'a> {
             "questions": {
                 "target": {
                     "type": "choice",
-                    "instructions": "The user dictated this text to be typed into one of their \
-                                     open windows. Which window did they ask for?",
+                    "instructions": "The user dictated this text to be typed into an app or a \
+                                     text box. Which one did they ask for?",
                     "criteria": windows,
                 },
                 "instruction": {
                     "type": "choice",
-                    "instructions": "Which words only tell the assistant which app or window to \
-                                     type into, and are not part of the message itself?",
+                    "instructions": "Which words only tell the assistant which app or text \
+                                     box to type into, and are not part of the message itself?",
                     "criteria": parts,
                 },
                 "text": {
                     "type": "choice",
-                    "instructions": "The speaker first says which app to use, then the text for \
-                                     it. Where does the text for the app begin? Words such as \
+                    "instructions": "The speaker first says which app or text box to \
+                                     use, then the text for it. Where does the text begin? Words such as \
                                      'and ask it to' or 'and write' do not belong to it.",
                     "criteria": starts,
                 },
@@ -271,13 +287,14 @@ impl<'a> Jev<'a> {
                     "instructions": "Someone speaks to a voice app that types what they say into \
                                      apps. What does this ask for?",
                     "criteria": {
-                        "type": "To type a text into an app that it names, after opening it: 'in \
-                                 Slack, tell the team...', 'open Notes and write...', 'ask \
-                                 ChatGPT what...'.",
+                        "type": "To type a text into an app or text box that it names: \
+                                 'in Slack, tell the team...', 'open Notes and write...', \
+                                 'ask ChatGPT what...', 'in the search box, type...'.",
                         "open": "Only to open or go to an app: 'open Safari'.",
                         "message": "Neither: it is all text to type where the speaker already \
-                                    is, even if it mentions an app: 'open Safari and check the \
-                                    login page', 'why is Slack slow?'.",
+                                    is, even if it mentions an app or a box: 'open Safari \
+                                    and check the login page', 'why is Slack slow?', 'the \
+                                    search box is too small'.",
                     },
                 },
             },
@@ -864,13 +881,14 @@ mod tests {
     }
 
     #[test]
-    fn only_apps_without_a_window_are_offered_besides() {
-        let mut open = windows();
-        open[0].app_name = "Notes".into();
-        let closed = closed_apps(&["Mail".into(), "Notes".into()], &open);
-        let names: Vec<_> = closed.iter().map(|c| c.app_name.as_str()).collect();
-        assert_eq!(names, ["Mail"]);
-        assert!(closed[0].is_closed_app() && !open[0].is_closed_app());
+    fn jev_sees_boxes_of_this_window_and_apps() {
+        let mut search = candidate("box-0", "b", "Shop");
+        search.ax_label_or_placeholder = "Search products".into();
+        let expected = "The text box “Search products” in the current window";
+        assert_eq!(search.option(), expected);
+        let apps = app_choices(&["Mail".into()]);
+        assert_eq!(apps[0].option(), "The app Mail");
+        assert!(apps[0].is_app() && !search.is_app());
     }
 
     #[test]
