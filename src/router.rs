@@ -133,9 +133,16 @@ impl Router for Rules<'_> {
                 (None, []) => Ok(None),
             };
         }
-        match candidates.iter().find(|c| c.is_focused) {
-            Some(c) => decide(c, 1.0, "focused input".into()),
-            None => Ok(None),
+        if let Some(c) = candidates.iter().find(|c| c.is_focused) {
+            return decide(c, 1.0, "focused input".into());
+        }
+        let boxes: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.is_editable && !c.is_app())
+            .collect();
+        match boxes.as_slice() {
+            [only] => decide(only, 0.95, "the only input".into()),
+            _ => Ok(None),
         }
     }
 }
@@ -893,8 +900,8 @@ pub async fn decide(
             }
             Ok(Some(d)) => return Ok(Some(prefer_current(config, d, candidates))),
             Err(e) => {
+                // Then it goes where the speaker is.
                 tracing::warn!("Jev failed: {e:#}");
-                return Ok(None);
             }
         }
     }
@@ -939,6 +946,25 @@ pub fn is_sure(config: &Config, decision: &Decision, candidate: &Candidate) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn without_jev_it_goes_where_the_speaker_is() {
+        let mut config = Config::parse(include_str!("../config.example.toml")).unwrap();
+        // Nothing listens there, so Jev fails.
+        config.jev.url = "http://127.0.0.1:9/".into();
+        config.jev.api_key_env = String::new();
+        config.jev.on_this_mac = false;
+        config.jev.enabled = true;
+        let mut only = candidate("a", "com.a", "A");
+        (only.is_focused, only.is_editable) = (false, true);
+        let decision = decide(&config, None, None, None, "Fix it.", &[only.clone()]).await;
+        assert_eq!(decision.unwrap().unwrap().target_id, "a");
+
+        let mut focused = candidate("b", "com.b", "B");
+        (focused.is_focused, focused.is_editable) = (true, true);
+        let decision = decide(&config, None, None, None, "Fix it.", &[only, focused]).await;
+        assert_eq!(decision.unwrap().unwrap().target_id, "b");
+    }
 
     fn candidate(id: &str, bundle: &str, title: &str) -> Candidate {
         Candidate {
@@ -1029,12 +1055,6 @@ mod tests {
         let mut all = windows();
         all[0].is_editable = false;
         assert_eq!(pick("", None, &all).await, Some(("term".into(), false)));
-    }
-
-    #[tokio::test]
-    async fn failing_jev_asks_instead_of_following_focus() {
-        let config = "[jev]\nurl='http://127.0.0.1:1/x'";
-        assert_eq!(pick(config, None, &windows()).await, None);
     }
 
     #[test]

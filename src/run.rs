@@ -184,7 +184,7 @@ impl App {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
             } else {
-                tracing::info!("listening: finish with \"send it\" to send");
+                tracing::info!("listening: finish with \"send it now\" to send");
             }
             let (audio, input) = match resume.take() {
                 Some(r) => {
