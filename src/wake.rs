@@ -19,7 +19,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
-use tokio::task::JoinSet;
+use tokio::{process::Command, task::JoinSet};
 
 /// Speech this long is checked before it ends. Without the start phrase the
 /// rest is never transcribed.
@@ -32,6 +32,10 @@ const QUIET_FRAMES: usize = 16;
 /// pause that ends a stretch of speech. Most pauses to think are shorter.
 const DONE_SILENCE: Duration = Duration::from_millis(2000);
 const OPEN_SILENCE: Duration = Duration::from_millis(5000);
+/// Answers "hello".
+const CHIME: &str = "/System/Library/Sounds/Glass.aiff";
+/// What the panel says when silence alone sends nothing.
+const BY_REMARK: &str = "Say “send it now” to send";
 /// How often a step is tried.
 const STEP_TRIES: usize = 3;
 const POLL: Duration = Duration::from_millis(30);
@@ -305,14 +309,6 @@ impl Check {
         self.may_ask && self.reading.as_ref().is_some_and(is_request)
     }
 
-    /// Whether it won't be sent unless the speaker goes on or says so.
-    fn is_waiting(&self) -> bool {
-        match &self.reading {
-            Some(r) => r.state == State::Cut || r.message(&self.heard).is_empty(),
-            None => self.task.is_empty(),
-        }
-    }
-
     /// Whether there was nothing to send but "send it now".
     fn is_only_closing(&self) -> bool {
         let Some(reading) = &self.reading else {
@@ -329,6 +325,34 @@ impl Check {
     fn is_sendable(&self) -> bool {
         let message = self.reading.as_ref().map(|r| r.message(&self.heard));
         self.task.is_empty() && message.is_none_or(|m| !m.is_empty())
+    }
+
+    /// What becomes of it if the speaker stays silent, for the panel.
+    fn status(&self) -> String {
+        let Some(reading) = &self.reading else {
+            let is_asked = !self.task.is_empty();
+            return if is_asked {
+                "Understanding…"
+            } else {
+                BY_REMARK
+            }
+            .to_owned();
+        };
+        if reading.message(&self.heard).is_empty() {
+            return "What shall I send?".to_owned();
+        }
+        let name = reading.state.name();
+        match reading.state {
+            State::Cut => format!("{name} · go on"),
+            State::Send => name.to_owned(),
+            State::Open => format!("{name} · {} s", self.seconds_left(OPEN_SILENCE)),
+            State::Done => format!("{name} · {} s", self.seconds_left(DONE_SILENCE)),
+        }
+    }
+
+    fn seconds_left(&self, silence: Duration) -> u64 {
+        let left = silence.saturating_sub(self.quiet_since.elapsed());
+        left.as_millis().div_ceil(1000) as u64
     }
 
     /// Whether to send the message now.
@@ -368,6 +392,7 @@ impl Check {
             text,
             input: place.and_then(|i| self.targets.get(i)?.input.clone()),
             has_instruction: reading.has_instruction(),
+            state: reading.state.name(),
         })
     }
 }
@@ -572,11 +597,10 @@ impl<'a> Listener<'a> {
         let is_online = router.enabled && !router.on_this_mac;
         let reads =
             is_online && (llm.api_key_env.is_empty() || setup::api_key(&llm.api_key_env).is_some());
-        let by_remark = "Say “send it now” to send".to_owned();
         let waiting = if reads {
             "Sends when you finish".to_owned()
         } else {
-            by_remark.clone()
+            BY_REMARK.to_owned()
         };
         let start_check = |heard: String, window: Option<&Focus>, quiet_since, may_ask| {
             reads.then(|| Check::start(config, heard, window, quiet_since, may_ask))
@@ -588,6 +612,8 @@ impl<'a> Listener<'a> {
         let mut is_hex_dictating = false;
         // Whether Send was clicked before the LLM had read the message.
         let mut is_clicked = false;
+        // What the panel says of `check`. Empty once it says something else.
+        let mut shown = String::new();
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -655,6 +681,9 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH;
             }
             was_speaking = is_speaking;
+            if is_speaking || utterance.is_some() {
+                shown.clear();
+            }
             if let Some(check) = check.as_mut().filter(|_| is_speaking) {
                 check.quiet_since = Instant::now();
             }
@@ -719,6 +748,7 @@ impl<'a> Listener<'a> {
                 if is_read && now.is_request() {
                     let started = Instant::now();
                     let outcome = self.carry_out(started_in.as_ref(), now).await;
+                    shown.clear();
                     if outcome == Outcome::Message {
                         // Its words are typed instead.
                         now.may_ask = false;
@@ -774,12 +804,14 @@ impl<'a> Listener<'a> {
                     show(waiting.clone(), false, String::new());
                     continue;
                 }
-                if is_read && check.is_waiting() {
-                    show(by_remark.clone(), false, draft.text(""));
-                }
                 if check.is_due() || (is_clicked && check.is_sendable()) {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
                     return Ok(self.finished(check.said(), check.exact(), draft));
+                }
+                let status = check.status();
+                if !is_clicked && status != shown {
+                    show(status.clone(), false, draft.text(""));
+                    shown = status;
                 }
             }
             tokio::time::sleep(POLL).await;
@@ -912,6 +944,11 @@ impl<'a> Listener<'a> {
                     };
                     ensure!(open(&app), "it didn't open");
                     Ok(Outcome::Opened)
+                }
+                (Kind::Hello, _) => {
+                    // Tokio cleans up after it, so nothing waits for the sound to end.
+                    Command::new("/usr/bin/afplay").arg(CHIME).spawn()?;
+                    Ok(Outcome::Told("I'm here", "Rino hears you.".into()))
                 }
                 (Kind::Language, _) => {
                     let languages = match what.as_str() {

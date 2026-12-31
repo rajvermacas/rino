@@ -301,7 +301,10 @@ impl App {
         tracing::info!("message {:?}", message.text);
         hud::take_click();
         hud::show(View {
-            status: "Choosing the window…".into(),
+            status: match &message.exact {
+                Some(exact) => format!("{} · sending…", exact.state),
+                None => "Choosing the window…".into(),
+            },
             is_busy: true,
             text: message.text.clone(),
             cancel: "Cancel",
@@ -326,6 +329,7 @@ impl App {
         let is_free = alias.is_none() && !message.ask;
         // A spoken alias is still in the LLM's text.
         let is_whole = message.alias.is_none() && !message.ask;
+        let state = message.exact.as_ref().map(|e| e.state);
         let exact = message.exact.filter(|_| is_whole);
         let known = exact.as_ref().filter(|_| is_free).and_then(|e| {
             let named = |t: &&Target| t.input.is_some() && t.input == e.input;
@@ -481,7 +485,10 @@ impl App {
         self.step(Event::Approved)?;
         // No Cancel button any more: from here on it is being pasted.
         hud::show(View {
-            status: format!("Sending to {}", target.info.describe()),
+            status: match state {
+                Some(state) => format!("{state} · sending to {}", target.info.describe()),
+                None => format!("Sending to {}", target.info.describe()),
+            },
             is_busy: true,
             text: text.clone(),
             ..View::default()

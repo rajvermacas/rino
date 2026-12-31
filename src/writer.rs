@@ -39,11 +39,12 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "language", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
 The others are for you to do, on this Mac, now, when the words only make sense as using the Mac or the page in front. "open": bring up an app; what: its exact name in apps. "click": use one control of this window or page, whatever it does, such as moving on or starting something new. "write": make up a text or do a search in a box of this window; box: which one, always; what: "return" for a search or chat, "send" for a comment, reply or mail, which a button posts, "nothing" for a form or note. "steps": more than one of these, one after another, or a website to go to. "language": change the language you, the voice app Rino, listen for; what: "english", "hindi", "both" or null.
+"hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there, with nothing for the reader. Once they add anything for the reader, it is a message.
 If the input has step true, it is one step of a request: never "steps".
 
 state - if they now stayed silent, what would they want?
@@ -89,6 +90,8 @@ pub enum Kind {
     Steps,
     /// To be understood in the language `what`.
     Language,
+    /// To know whether Rino hears them.
+    Hello,
 }
 
 /// What the speaker sees.
@@ -118,6 +121,18 @@ pub struct Reading {
     text: Option<String>,
     /// A message that was begun before a request.
     begun: Option<String>,
+}
+
+impl State {
+    /// What to tell the speaker about it. Short, because it stands beside the buttons.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cut => "Unfinished",
+            Self::Open => "Maybe more",
+            Self::Done => "Finished",
+            Self::Send => "You said send",
+        }
+    }
 }
 
 impl Reading {
@@ -257,7 +272,7 @@ fn reading_schema() -> Value {
         "additionalProperties": false,
         "required": ["kind", "what", "state", "leave_out", "box", "text", "begun"],
         "properties": {
-            "kind": {"enum": ["message", "open", "click", "write", "steps", "language"], "type": "string"},
+            "kind": {"enum": ["message", "open", "click", "write", "steps", "language", "hello"], "type": "string"},
             "what": {"type": ["string", "null"]},
             "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
             "leave_out": {"type": "array", "items": {"type": "string"}},

@@ -6,7 +6,9 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
     scripts/bundle.sh   # build
     scripts/start.sh    # listen, with the OPENCODE_API_KEY in ../.env
 
-Just talk. When you have finished and stay silent for a moment, Rino sends it. You can also say **"send it now"** or "yeah done". A panel shows all you have said so far, with
+Just talk. When you have finished and stay silent for a moment, Rino sends it. You can also say **"send it now"** or "yeah done". While you are
+silent, the panel says how it understood you: "Finished" (sends after 2 seconds of silence),
+"Maybe more" (after 5), "Unfinished" (waits for you) or "You said send" (at once). A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
 chooses the window, pastes the text and presses Return, without waiting. Until it
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
@@ -32,6 +34,8 @@ Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi
 English letters: "ise theek kar do". To change what it listens for, say "change the Rino
 language to Hindi" or "Rino ki language English kar do", or use the settings. By voice,
 this needs the LLM.
+
+Say just "hello", and a chime tells you that Rino is on and hears you.
 
 What you say stays in the panel, however long you pause, until you send or clear it.
 Only the newest 30 minutes of speech are kept. To start with "Hey Rino"
