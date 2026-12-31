@@ -1,6 +1,6 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
-use super::hud;
+use super::{hud, inject};
 use crate::{
     setup,
     tiny::{Language, Languages},
@@ -86,6 +86,12 @@ define_class!(
         }
 
         // SAFETY: the signature is that of an action method.
+        #[unsafe(method(quit:))]
+        fn quit_action(&self, _: Option<&NSObject>) {
+            quit(self.mtm());
+        }
+
+        // SAFETY: the signature is that of an action method.
         #[unsafe(method(save:))]
         fn save_action(&self, _: Option<&NSObject>) {
             save();
@@ -115,6 +121,12 @@ define_class!(
     }
 );
 
+/// Ends Rino, with the speaker's own clipboard back in place.
+pub fn quit(main: MainThreadMarker) {
+    inject::restore_now();
+    NSApplication::sharedApplication(main).terminate(None);
+}
+
 /// Adds the menu bar icon. Call once, before the AppKit loop runs.
 pub fn install(main: MainThreadMarker, key_name: String) {
     let _ = KEY_NAME.set(key_name);
@@ -129,7 +141,13 @@ pub fn install(main: MainThreadMarker, key_name: String) {
         ",",
         Some(&target),
     ));
-    menu.addItem(&item(main, "Quit Rino", Some(sel!(terminate:)), "q", None));
+    menu.addItem(&item(
+        main,
+        "Quit Rino",
+        Some(sel!(quit:)),
+        "q",
+        Some(&target),
+    ));
     let icon = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     icon.setMenu(Some(&menu));
     if let Some(button) = icon.button(main) {
@@ -142,13 +160,13 @@ pub fn install(main: MainThreadMarker, key_name: String) {
             None => button.setTitle(&name),
         }
     }
-    add_edit_menu(main);
+    add_edit_menu(main, &target);
     let settings = Settings::new(main, target, icon);
     SETTINGS.set(Some(settings));
 }
 
 /// Without an Edit menu, Command-V does nothing in the key field.
-fn add_edit_menu(main: MainThreadMarker) {
+fn add_edit_menu(main: MainThreadMarker, target: &Actions) {
     let edit = NSMenu::initWithTitle(NSMenu::alloc(main), &NSString::from_str("Edit"));
     for (title, action, key) in [
         ("Cut", sel!(cut:), "x"),
@@ -164,7 +182,13 @@ fn add_edit_menu(main: MainThreadMarker) {
     let bar = NSMenu::new(main);
     // The first menu is the app's own, whatever it holds.
     let app = NSMenu::new(main);
-    app.addItem(&item(main, "Quit Rino", Some(sel!(terminate:)), "q", None));
+    app.addItem(&item(
+        main,
+        "Quit Rino",
+        Some(sel!(quit:)),
+        "q",
+        Some(target),
+    ));
     let holder_of_app = item(main, "Rino", None, "", None);
     holder_of_app.setSubmenu(Some(&app));
     bar.addItem(&holder_of_app);

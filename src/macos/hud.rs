@@ -105,7 +105,7 @@ define_class!(
                     MUTED.fetch_xor(true, Ordering::Relaxed);
                 }
                 SETTINGS => settings::open(),
-                QUIT => NSApplication::sharedApplication(self.mtm()).terminate(None),
+                QUIT => settings::quit(self.mtm()),
                 COPY => {
                     if copy_text() {
                         sender.setTitle(&NSString::from_str("Copied"));

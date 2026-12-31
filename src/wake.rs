@@ -806,19 +806,23 @@ impl<'a> Listener<'a> {
                     continue;
                 }
                 let check = now;
-                // A noise may start something harmless, but it is never sent.
-                if is_read && (is_doubtful || check.is_only_closing()) {
+                if is_read && check.is_only_closing() {
                     // No part of what comes next.
                     *draft = Draft::default();
                     is_clicked = false;
                     show(waiting.clone(), false, String::new());
                     continue;
                 }
-                if check.is_due() || (is_clicked && check.is_sendable()) {
+                // A noise may start something harmless, but silence alone never sends it.
+                if (check.is_due() && !is_doubtful) || (is_clicked && check.is_sendable()) {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
                     return Ok(self.finished(check.said(), check.exact(), draft));
                 }
-                let status = check.status();
+                let status = if is_doubtful && check.reading.is_some() {
+                    BY_REMARK.to_owned()
+                } else {
+                    check.status()
+                };
                 if !is_clicked && status != shown {
                     show(status.clone(), false, draft.text(""));
                     shown = status;

@@ -124,6 +124,7 @@ fn main() -> Result<()> {
                         setup::show_error(&format!("Rino has to stop: {e:#}"));
                     }
                 }
+                inject::restore_now();
                 std::process::exit(i32::from(result.is_err()));
             });
             hud::run_app(key_name);

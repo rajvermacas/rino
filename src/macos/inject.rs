@@ -50,14 +50,15 @@ pub fn send(target: &Target, text: &str, options: &Options) -> Result<Outcome> {
         restore_clipboard(change);
         return Err(e);
     }
-    let restore_delay = options.restore_delay;
+    // Long text takes longer to arrive, and Return must not overtake it.
+    let extra = Duration::from_millis((text.len() as u64 / 2).min(1000));
+    let submit_delay = options.submit_delay + extra;
+    let restore_delay = options.restore_delay.max(submit_delay);
     thread::spawn(move || {
         sleep(restore_delay);
         restore_clipboard(change);
     });
-    // Long text takes longer to arrive, and Return must not overtake it.
-    let extra = Duration::from_millis((text.len() as u64 / 2).min(1000));
-    sleep(options.submit_delay + extra);
+    sleep(submit_delay);
     let submit = options.press_return && target.has_focus();
     let submitted = submit && press(KeyCode::RETURN, CGEventFlags::empty()).is_ok();
     Ok(if submitted {
@@ -65,6 +66,14 @@ pub fn send(target: &Target, text: &str, options: &Options) -> Result<Outcome> {
     } else {
         Outcome::PastedOnly
     })
+}
+
+/// Gives the clipboard its old content back at once. For when Rino is quit.
+pub fn restore_now() {
+    let change = lent().as_ref().map(|l| l.our_change);
+    if let Some(change) = change {
+        restore_clipboard(change);
+    }
 }
 
 /// Blocks until the clipboard has its old content back. For before the process ends.
