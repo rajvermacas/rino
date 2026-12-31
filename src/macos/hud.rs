@@ -22,7 +22,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, AtomicIsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WIDTH: f64 = 384.0;
@@ -50,6 +50,9 @@ static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static WANTED: Mutex<Option<View>> = Mutex::new(None);
 const HELD_RETRY: Duration = Duration::from_millis(50);
+/// Something Rino did, and until when to say so.
+static NOTICE: Mutex<Option<(View, Instant)>> = Mutex::new(None);
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 
 /// What the panel shows.
 #[derive(Clone, Default, PartialEq)]
@@ -67,6 +70,8 @@ pub struct View {
     pub can_send: bool,
     /// The label of the button that mutes or unmutes, if there is one.
     pub mute: &'static str,
+    /// Whether the text is Rino's own, so there is nothing to copy.
+    pub is_notice: bool,
 }
 
 struct Panel {
@@ -165,8 +170,46 @@ fn update() {
     });
 }
 
-/// Shrinks to a small pill that says Rino is listening.
+/// Tells the speaker what Rino did, for a few seconds or until they speak.
+pub fn notice(status: &str, text: String) {
+    let view = View {
+        status: status.into(),
+        text,
+        mute: "Mute",
+        is_notice: true,
+        ..View::default()
+    };
+    let until = Instant::now() + NOTICE_TIME;
+    *NOTICE.lock().expect("no code panics with this lock") = Some((view, until));
+    idle();
+    let end = DispatchTime::NOW.time(NOTICE_TIME.as_nanos() as i64);
+    // Without this, it goes with the next thing that is heard.
+    let _ = DispatchQueue::main().after(end, || {
+        let is_shown = PANEL.with_borrow(|panel| {
+            let view = panel.as_ref().and_then(|p| p.shown.as_ref());
+            view.is_some_and(|v| v.is_notice)
+        });
+        let has_next = WANTED
+            .lock()
+            .expect("no code panics with this lock")
+            .is_some();
+        if is_shown && !has_next {
+            idle();
+        }
+    });
+}
+
+/// Shrinks to a small pill that says Rino is listening, once a notice was seen.
 pub fn idle() {
+    let notice = NOTICE
+        .lock()
+        .expect("no code panics with this lock")
+        .clone();
+    if let Some((view, until)) = notice
+        && Instant::now() < until
+    {
+        return show(view);
+    }
     show(View {
         status: "Ready".into(),
         mute: "Mute",
@@ -386,7 +429,7 @@ impl Panel {
         let send = if view.can_send { "Send" } else { "" };
         // Not while pasting, which uses the clipboard itself.
         let is_pasting = view.is_busy && view.cancel.is_empty();
-        let copy = if view.text.is_empty() || is_pasting {
+        let copy = if view.text.is_empty() || is_pasting || view.is_notice {
             ""
         } else {
             "Copy"

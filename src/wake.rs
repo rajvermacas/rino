@@ -188,7 +188,7 @@ fn ending(text: &str, config: &Config) -> Ending {
 #[derive(Debug, PartialEq)]
 enum Outcome {
     /// Done, and this is to be shown.
-    Told(String),
+    Told(&'static str, String),
     Done,
     /// Done, and another app is in front because of it.
     Opened,
@@ -634,7 +634,7 @@ impl<'a> Listener<'a> {
                                 Outcome::Message | Outcome::Missing | Outcome::Unfinished => {}
                                 Outcome::Done
                                 | Outcome::Opened
-                                | Outcome::Told(_)
+                                | Outcome::Told(..)
                                 | Outcome::Stopped(_) => {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
@@ -647,7 +647,7 @@ impl<'a> Listener<'a> {
                                             tracing::warn!("stopped at {step:?}");
                                             show("Couldn't do this:".into(), false, step);
                                         }
-                                        Outcome::Told(what) => show(what, false, String::new()),
+                                        Outcome::Told(status, what) => hud::notice(status, what),
                                         _ => show(waiting.clone(), false, String::new()),
                                     }
                                     continue;
@@ -827,11 +827,9 @@ impl<'a> Listener<'a> {
                 }
                 (Some(Command::Language(Some(languages))), _) => {
                     let name = settings::set_languages(languages);
-                    Ok(Outcome::Told(format!("Rino now listens for {name}")))
+                    Ok(Outcome::Told("Setting changed", format!("Rino now listens for {name}.")))
                 }
-                (Some(Command::Language(None)), _) => Ok(Outcome::Told(
-                    "Which language: English, Hindi or both?".into(),
-                )),
+                (Some(Command::Language(None)), _) => Ok(Outcome::Told("Not changed yet", "Which language: English, Hindi or both? For example: “Change the Rino language to Hindi.”".into())),
                 (Some(Command::Click), Some(window)) => self.click(window, said).await,
                 (Some(Command::Write(id, after)), Some(window)) => {
                     let target = targets.iter().find(|t| t.info.id == id);
