@@ -391,7 +391,6 @@ impl Check {
             text,
             input: place.and_then(|i| self.targets.get(i)?.input.clone()),
             has_instruction: reading.has_instruction(),
-            state: reading.state.name(),
         })
     }
 }
@@ -741,7 +740,8 @@ impl<'a> Listener<'a> {
                         if let Some(message) = ended.filter(|m| !m.is_empty()) {
                             return Ok(self.finished(message, None, draft));
                         }
-                        show(waiting.clone(), false, draft.text(""));
+                        let status = check.as_ref().map_or(waiting.clone(), Check::status);
+                        show(status, false, draft.text(""));
                     }
                 }
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {

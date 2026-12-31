@@ -9,11 +9,10 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
     NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSCellImagePosition, NSColor,
-    NSControlSize, NSEvent, NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSPanel,
-    NSPasteboard, NSPasteboardTypeString, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen,
-    NSStatusWindowLevel, NSTextAlignment, NSTextField, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSEvent, NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSPanel, NSPasteboard,
+    NSPasteboardTypeString, NSScreen, NSStatusWindowLevel, NSTextAlignment, NSTextField,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
@@ -62,7 +61,7 @@ pub struct View {
     pub status: String,
     /// Marks that someone is being heard right now.
     pub is_live: bool,
-    /// Shows a spinner: something is on its way.
+    /// Something is on its way.
     pub is_busy: bool,
     pub text: String,
     pub choices: Vec<String>,
@@ -432,31 +431,21 @@ impl Panel {
         }
 
         let header = height - pad - HEADER;
-        if view.is_busy {
-            let spinner = NSProgressIndicator::new(main);
-            spinner.setStyle(NSProgressIndicatorStyle::Spinning);
-            spinner.setControlSize(NSControlSize::Mini);
-            spinner.setFrame(rect(PAD - 2.0, header + 2.0, 12.0, 12.0));
-            content.addSubview(&spinner);
-            // SAFETY: any sender is allowed, and none is given.
-            unsafe { spinner.startAnimation(None) };
+        let dot = NSTextField::labelWithString(&NSString::from_str("●"), main);
+        dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
+        let colour = if view.is_live {
+            NSColor::systemRedColor()
+        } else if view.status.starts_with(READY) {
+            NSColor::systemGreenColor()
+        } else if view.is_busy || (view.can_send && !view.text.is_empty()) {
+            // Something is being done, or the message is being read, or waits.
+            NSColor::systemYellowColor()
         } else {
-            let dot = NSTextField::labelWithString(&NSString::from_str("●"), main);
-            dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
-            let colour = if view.is_live {
-                NSColor::systemRedColor()
-            } else if view.status.starts_with(READY) {
-                NSColor::systemGreenColor()
-            } else if view.can_send && !view.text.is_empty() {
-                // The message is being read, or waits.
-                NSColor::systemYellowColor()
-            } else {
-                NSColor::tertiaryLabelColor()
-            };
-            dot.setTextColor(Some(&colour));
-            dot.setFrame(rect(PAD, header + 1.0, 14.0, 14.0));
-            content.addSubview(&dot);
-        }
+            NSColor::tertiaryLabelColor()
+        };
+        dot.setTextColor(Some(&colour));
+        dot.setFrame(rect(PAD, header + 1.0, 14.0, 14.0));
+        content.addSubview(&dot);
         let status = NSTextField::labelWithString(&NSString::from_str(&view.status), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);

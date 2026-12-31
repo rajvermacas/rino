@@ -160,8 +160,6 @@ pub struct Exact {
     pub input: Option<Element>,
     /// Whether some words were for Rino. They may name an app, which the LLM doesn't know.
     pub has_instruction: bool,
-    /// How the LLM understood it, for the speaker.
-    pub state: &'static str,
 }
 
 #[derive(Debug, PartialEq)]
