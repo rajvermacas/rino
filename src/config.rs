@@ -202,16 +202,16 @@ mod tests {
     #[test]
     fn user_values_merge_over_defaults() {
         let c = Config::parse(
-            "chime_pause_ms = 5\n[aliases.notes]\nspoken=['notes']\n[apps.'x.y']\nsubmit_delay_ms=9",
+            "chime_pause_ms = 5\n[aliases.notes]\nspoken=['notes']\n[apps.'x.y']\nsubmit_delay_ms=9\nrestore_clipboard_delay_ms=7",
         )
         .unwrap();
         assert_eq!(c.chime_pause_ms, 5);
         assert!(c.aliases.contains_key("notes") && c.aliases.contains_key("claude"));
         assert_eq!(c.submit_delay("x.y").as_millis(), 9);
-        assert_eq!(c.restore_clipboard_delay("x.y").as_millis(), 250);
+        assert_eq!(c.restore_clipboard_delay("x.y").as_millis(), 7);
         assert_eq!(
             c.restore_clipboard_delay("com.google.Chrome").as_millis(),
-            500
+            3000
         );
     }
 

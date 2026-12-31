@@ -256,6 +256,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             println!("{:?}", inject::send(&target, &text, &options)?);
+            inject::wait_for_clipboard();
             Ok(())
         }
         Command::Pin { alias } => {

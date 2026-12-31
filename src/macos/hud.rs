@@ -445,6 +445,11 @@ impl Panel {
             dot.setFont(Some(&NSFont::systemFontOfSize(9.0)));
             let colour = if view.is_live {
                 NSColor::systemRedColor()
+            } else if view.status.starts_with(READY) {
+                NSColor::systemGreenColor()
+            } else if view.can_send && !view.text.is_empty() {
+                // The message is being read, or waits.
+                NSColor::systemYellowColor()
             } else {
                 NSColor::tertiaryLabelColor()
             };

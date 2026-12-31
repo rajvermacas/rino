@@ -56,7 +56,9 @@ match_threshold = 0.85
 listen_during_capture = false
 
 chime_pause_ms = 200
-restore_clipboard_delay_ms = 250
+# Your own clipboard comes back this long after a paste. A busy app may read it late, and
+# would then paste what you had copied before.
+restore_clipboard_delay_ms = 3000
 # Wait between pasting and pressing Return.
 submit_delay_ms = 120
 max_capture_seconds = 180
@@ -101,19 +103,15 @@ title_contains = []
 
 # Per-app delays for apps that paste slowly, keyed by bundle ID.
 [apps."com.anthropic.claudefordesktop"]
-restore_clipboard_delay_ms = 600
 submit_delay_ms = 250
 
 [apps."com.google.Chrome"]
-restore_clipboard_delay_ms = 500
 submit_delay_ms = 200
 
 [apps."com.brave.Browser"]
-restore_clipboard_delay_ms = 500
 submit_delay_ms = 200
 
 [apps."com.tinyspeck.slackmacgap"]
-restore_clipboard_delay_ms = 600
 submit_delay_ms = 250
 
 # Works out where you want the text from what you say, "in OpenCode, fix the login bug",
