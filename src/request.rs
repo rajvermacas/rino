@@ -11,7 +11,6 @@ const ASKS: &[&str] = &[
     "completed",
     "completes",
     "ends",
-    "submitted",
     "bhej",
     "bhejo",
     "bhejdo",
@@ -21,11 +20,13 @@ const ASKS: &[&str] = &[
 const BEFORE_COMPLETE: &[&str] = &["is", "it's", "its", "that's", "all", "prompt", "message"];
 /// All other words of the remark must be among these.
 const FILLERS: &[&str] = &[
-    "complete", "here", "yes", "yeah", "yep", "ok", "okay", "alright", "please", "now", "just",
-    "and", "so", "go", "ahead", "i", "i'm", "im", "am", "it", "it's", "its", "is", "this", "that",
-    "that's", "thats", "the", "a", "my", "all", "prompt", "message", "to", "window", "right",
-    "away", "with", "haan", "han", "ab", "bas", "ise", "isko", "isse", "ye", "yeh", "do", "de",
-    "dijiye", "kar", "karo",
+    "i've", "ive", "yahan", "have", "you", "can", "we", "me", "for",
+    // What the English model writes for "send", so not enough alone.
+    "sell", "sand", "sent", "sending", "complete", "here", "yes", "yeah", "yep", "ok", "okay",
+    "alright", "please", "now", "just", "and", "so", "go", "ahead", "i", "i'm", "im", "am", "it",
+    "it's", "its", "is", "this", "that", "that's", "thats", "the", "a", "my", "all", "prompt",
+    "message", "to", "window", "right", "away", "with", "haan", "han", "ab", "bas", "ise", "isko",
+    "isse", "ye", "yeh", "do", "de", "dijiye", "kar", "karo",
 ];
 /// A remark may follow a comma only if it opens like this. Otherwise it is part
 /// of the sentence: "when you are ready, send it".
@@ -50,6 +51,33 @@ fn words(part: &str) -> Vec<String> {
 
 /// The text before the closing remark, if it ends with one.
 pub fn strip(text: &str) -> Option<&str> {
+    strip_sentences(text).or_else(|| strip_run_on(text))
+}
+
+fn is_remark(word: &String) -> bool {
+    [ASKS, FILLERS].iter().any(|l| l.contains(&word.as_str()))
+}
+
+/// Without punctuation, as in "fix it yes I am done", a remark must open with a
+/// yes, because "and send it" may be part of the message.
+fn strip_run_on(text: &str) -> Option<&str> {
+    if text.trim_end().ends_with('?') {
+        return None;
+    }
+    let mut starts = text
+        .char_indices()
+        .filter(|&(i, c)| !c.is_whitespace() && text[..i].ends_with(char::is_whitespace))
+        .map(|(i, _)| i);
+    starts.find_map(|start| {
+        let remark = words(&text[start..]);
+        let first = remark.first()?.as_str();
+        let opens = matches!(first, "yes" | "yeah" | "yep" | "okay" | "ok" | "haan");
+        let asks = remark.iter().any(|w| ASKS.contains(&w.as_str()));
+        (opens && asks && remark.iter().all(is_remark)).then(|| text[..start].trim_end())
+    })
+}
+
+fn strip_sentences(text: &str) -> Option<&str> {
     let end = text.trim_end();
     if end.ends_with('?') {
         return None;
@@ -64,7 +92,6 @@ pub fn strip(text: &str) -> Option<&str> {
             .find(|(_, c)| is_end(*c) || *c == ',')
             .map_or(0, |(i, c)| i + c.len_utf8());
         let part = words(&body[start..]);
-        let is_remark = |w: &String| [ASKS, FILLERS].iter().any(|l| l.contains(&w.as_str()));
         if part.is_empty() || !part.iter().all(is_remark) {
             break;
         }
@@ -74,8 +101,13 @@ pub fn strip(text: &str) -> Option<&str> {
     let has = |list: &[&str], word: &String| list.contains(&word.as_str());
     let first = remark.first()?;
     let is_own_sentence = rest.is_empty() || rest.ends_with(is_end) || has(OPENERS, first);
-    // "Is it done" asks something else.
-    let is_question = first == "is";
+    // "Is it done" and "can you send it" ask something else.
+    let second = remark.get(1).map(String::as_str);
+    let is_question = match first.as_str() {
+        "is" => matches!(second, Some("it" | "this" | "that" | "the" | "my")),
+        "can" | "have" => true,
+        _ => false,
+    };
     let is_complete = remark
         .windows(2)
         .any(|w| w[1] == "complete" && has(BEFORE_COMPLETE, &w[0]));
@@ -91,6 +123,14 @@ mod tests {
     fn any_wording_that_only_asks_to_send_counts() {
         for remark in [
             "Send it.",
+            "Send it. Now. Sell it now.",
+            "Yeah, I've done it.",
+            "I have completed the prompt.",
+            "You can send it now.",
+            "Is done.",
+            "Yes done The prompt is completed",
+            "Yes, send.",
+            "yahan send it now.",
             "Yes, it's done, yes done, and now... Send it...",
             "Okay, I'm done, please send it.",
             "I am done now",
@@ -110,6 +150,7 @@ mod tests {
             assert_eq!(strip(&text), Some("Fix it."), "{text}");
         }
         assert_eq!(strip("Fix the bug, okay send it"), Some("Fix the bug,"));
+        assert_eq!(strip("Fix it yes I am done"), Some("Fix it"));
     }
 
     #[test]
@@ -117,6 +158,11 @@ mod tests {
         for text in [
             "Don't send it.",
             "Complete it.",
+            "Sell it now.",
+            "I have sent it.",
+            "Can you send it.",
+            "Open the file and send it",
+            "Say yes when the build is done",
             "Okay, complete this.",
             "It is not done.",
             "Is it done?",

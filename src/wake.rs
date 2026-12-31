@@ -24,6 +24,8 @@ const REFRESH: Duration = Duration::from_millis(500);
 const LOOSE_MATCH: f64 = 0.5;
 /// TinyASR often finds no words at all in clips shorter than this.
 const SHORT_CLIP: usize = RATE * 2;
+/// A closing remark by itself takes less than this, with the silence around it.
+const SHORT_REMARK: usize = RATE * 4;
 const MAX_DRAFT_SECONDS: usize = 30 * 60;
 
 /// What has been said since the last long silence, kept only in memory.
@@ -107,16 +109,32 @@ fn ending(
     if let Some(rest) = phrases::strip_stop(text, config) {
         return Ok(Ending::Stop(rest.to_owned()));
     }
-    if language == Language::Hindi || !is_unclear(text, audio.len(), config) {
+    if language == Language::Hindi {
+        // The closing words are mostly English, which the Hindi model misspells.
+        if audio.len() < SHORT_REMARK {
+            let second = tiny.transcribe(audio, Language::English)?;
+            if phrases::strip_stop(&second, config) == Some("") {
+                return Ok(Ending::Stop(String::new()));
+            }
+        }
+        return Ok(Ending::None);
+    }
+    let is_unclear = is_unclear(text, audio.len(), config);
+    if !is_unclear && audio.len() >= SHORT_REMARK {
         return Ok(Ending::None);
     }
     let second = tiny.transcribe(audio, Language::Hindi)?;
-    Ok(if phrases::strip_stop(&second, config).is_some() {
+    let stop = phrases::strip_stop(&second, config);
+    if is_unclear && stop.is_some() {
         let rest = phrases::strip_suffix(text, &config.stop_phrase, LOOSE_MATCH);
-        Ending::Stop(rest.unwrap_or_default().to_owned())
-    } else {
-        Ending::None
-    })
+        return Ok(Ending::Stop(rest.unwrap_or_default().to_owned()));
+    }
+    // "Sell it now" was "send it now" if the other model says so. That model is
+    // no judge of "done", which it also hears in "gone".
+    if stop == Some("") && second.to_lowercase().contains("send") {
+        return Ok(Ending::Stop(String::new()));
+    }
+    Ok(Ending::None)
 }
 
 /// Whether the English model may have missed the stop phrase. It often writes

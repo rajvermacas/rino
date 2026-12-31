@@ -40,6 +40,8 @@ send_phrases = [
     "the prompt is complete", "the prompt is completed", "the prompt is done",
     "prompt complete", "prompt completed",
     "end of prompt", "end of the prompt", "end prompt",
+    "end of message", "the prompt is over", "prompt over", "finish the prompt",
+    "stop here", "stop the prompt", "that's all",
 ]
 # Said just before the stop phrase, this throws the dictation away.
 abort_phrase = "cancel prompt"
