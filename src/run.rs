@@ -326,7 +326,10 @@ impl App {
         let is_free = alias.is_none() && !message.ask;
         // A spoken alias is still in the LLM's text.
         let is_whole = message.alias.is_none() && !message.ask;
-        let exact = message.exact.filter(|_| is_whole);
+        let exact = message.exact.filter(|e| {
+            // Only the LLM's text has the command. A name in it does no harm.
+            is_whole || (!message.ask && e.text.starts_with(crate::writer::SIDE_CHAT))
+        });
         let known = exact.as_ref().filter(|_| is_free).and_then(|e| {
             let named = |t: &&Target| t.input.is_some() && t.input == e.input;
             let (target, reason) = match targets.iter().find(named) {

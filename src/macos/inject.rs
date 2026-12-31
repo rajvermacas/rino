@@ -40,6 +40,8 @@ pub fn send(target: &Target, text: &str, options: &Options) -> Result<Outcome> {
             target.info.display()
         );
     }
+    // Rino doesn't quit between the paste and Return.
+    let _sending = sending();
     let change = lend_clipboard(text)?;
     // The focus may have moved while the clipboard was being saved.
     if !target.has_focus() {
@@ -53,14 +55,14 @@ pub fn send(target: &Target, text: &str, options: &Options) -> Result<Outcome> {
     // Long text takes longer to arrive, and Return must not overtake it.
     let extra = Duration::from_millis((text.len() as u64 / 2).min(1000));
     let submit_delay = options.submit_delay + extra;
-    let restore_delay = options.restore_delay.max(submit_delay);
+    sleep(submit_delay);
+    let submit = options.press_return && target.has_focus();
+    let submitted = submit && press(KeyCode::RETURN, CGEventFlags::empty()).is_ok();
+    let restore_delay = options.restore_delay.saturating_sub(submit_delay);
     thread::spawn(move || {
         sleep(restore_delay);
         restore_clipboard(change);
     });
-    sleep(submit_delay);
-    let submit = options.press_return && target.has_focus();
-    let submitted = submit && press(KeyCode::RETURN, CGEventFlags::empty()).is_ok();
     Ok(if submitted {
         Outcome::Submitted
     } else {
@@ -68,8 +70,16 @@ pub fn send(target: &Target, text: &str, options: &Options) -> Result<Outcome> {
     })
 }
 
-/// Gives the clipboard its old content back at once. For when Rino is quit.
+/// Held from the paste until Return.
+fn sending() -> MutexGuard<'static, ()> {
+    static SENDING: Mutex<()> = Mutex::new(());
+    SENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives the clipboard its old content back, after Return if a message is just being
+/// sent. For when Rino is quit.
 pub fn restore_now() {
+    let _sending = sending();
     let change = lent().as_ref().map(|l| l.our_change);
     if let Some(change) = change {
         restore_clipboard(change);

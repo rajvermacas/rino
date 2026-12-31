@@ -140,13 +140,22 @@ impl State {
     }
 }
 
+/// The command of coding agents for a side chat.
+pub const SIDE_CHAT: &str = "/btw";
+
+/// `part` for comparing: the LLM may write a capital or the punctuation differently.
+fn core(part: &str) -> String {
+    let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
+    part.trim_matches(is_edge).to_ascii_lowercase()
+}
+
 impl Reading {
     /// Whether some of the words were for Rino, maybe where to type. Closing words
     /// don't count.
     pub fn has_instruction(&self) -> bool {
-        let side = self.side();
-        let parts = self.leave_out.iter().map(|p| p.trim());
-        let parts = parts.filter(|p| !p.is_empty() && Some(*p) != side);
+        let side = core(self.side().unwrap_or_default());
+        let parts = self.leave_out.iter().map(|p| core(p));
+        let parts = parts.filter(|p| !p.is_empty() && !side.contains(p.as_str()));
         parts.count() > usize::from(self.state == State::Send)
     }
 
@@ -161,17 +170,16 @@ impl Reading {
     /// `message` as it is typed: coding agents answer it in a side chat after `/btw`.
     pub fn typed(&self, said: &str) -> String {
         let message = self.message(said);
-        if self.side().is_none() || message.is_empty() || message.starts_with("/btw") {
+        if self.side().is_none() || message.is_empty() || message.starts_with(SIDE_CHAT) {
             return message;
         }
-        format!("/btw {message}")
+        format!("{SIDE_CHAT} {message}")
     }
 
     /// `said` without the closing words at its end.
     pub fn without_closing<'a>(&self, said: &'a str) -> &'a str {
         let last = self.leave_out.last().filter(|_| self.state == State::Send);
-        let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
-        let closing = last.map(|p| p.trim_matches(is_edge).to_ascii_lowercase());
+        let closing = last.map(|p| core(p));
         let at = closing.filter(|c| !c.is_empty()).and_then(|closing| {
             let start = said.to_ascii_lowercase().rfind(&closing)?;
             let after = &said[start + closing.len()..];
@@ -215,15 +223,15 @@ impl Reading {
     /// named words that weren't said.
     fn own_words(&self, said: &str) -> String {
         let mut rest = said.to_owned();
+        // The LLM may name the same words in both places: only the longer ones count.
+        let side_core = core(self.side().unwrap_or_default());
         let parts = self.leave_out.iter().map(String::as_str);
-        // The LLM may name them in both places.
+        let parts = parts.filter(|p| !p.trim().is_empty() && !side_core.contains(&core(p)));
         let side = self
             .side()
-            .filter(|s| !parts.clone().any(|p| p.contains(s)));
-        for part in parts.chain(side).filter(|p| !p.trim().is_empty()) {
-            // The LLM may write a capital or the punctuation differently.
-            let is_edge = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
-            let core = part.trim_matches(is_edge).to_ascii_lowercase();
+            .filter(|_| !parts.clone().any(|p| core(p).contains(&side_core)));
+        for part in parts.chain(side) {
+            let core = core(part);
             let whole = rest.to_ascii_lowercase();
             let found = once(&rest, part).or_else(|| once(&whole, &core));
             let Some(found) = found.filter(|_| !core.is_empty()) else {
@@ -563,6 +571,10 @@ mod tests {
         assert_eq!(twice.typed(said), own);
         assert!(!twice.has_instruction());
         assert_eq!(read(side).typed("Okay, now in a side chat ask"), "");
+        // The same words, written differently.
+        let btw = read(r#""side":"btw","leave_out":["Btw,"]"#);
+        assert_eq!(btw.typed("Btw, what is this?"), "/btw what is this?");
+        assert!(!btw.has_instruction());
         assert_eq!(read(r#""side":null"#).typed("Hi there"), "Hi there");
     }
 
