@@ -4,10 +4,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 PATH="$HOME/.cargo/bin:$PATH"
+scripts/moonshine.sh
 cargo build --release
 app=dist/Rino.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/Rino.icns "$app/Contents/Resources/Rino.icns"
+rm -rf "$app/Contents/Resources/moonshine"
+cp -Rc models/moonshine "$app/Contents/Resources/moonshine"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 # Goes up with every commit, so each build that is installed has its own.
 commits=$(git rev-list --count HEAD)

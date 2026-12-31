@@ -2,6 +2,7 @@
 #![allow(unsafe_code)]
 
 pub mod ax;
+pub mod file;
 pub mod hud;
 pub mod inject;
 pub mod settings;

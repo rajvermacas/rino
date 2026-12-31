@@ -3,6 +3,7 @@ mod config;
 mod hex;
 mod judge;
 mod macos;
+mod moonshine;
 mod phrases;
 mod pin;
 mod request;
@@ -11,8 +12,8 @@ mod router;
 mod run;
 mod setup;
 mod sound;
+mod speech;
 mod state;
-mod tiny;
 mod vad;
 mod wake;
 mod writer;
@@ -144,9 +145,9 @@ fn main() -> Result<()> {
         Command::Learn => runtime.block_on(learn(config)),
         Command::Listen => runtime.block_on(async {
             let hex = hex::Hex::new(config.hex.clone())?;
-            let tiny = tiny::Tiny::for_config(&config)?;
+            let recognizer = speech::Recognizer::for_config(&config)?;
             let mut vad = vad::Silero::new()?;
-            let mut listener = wake::Listener::open(&config, &hex, tiny.as_ref(), &mut vad)?;
+            let mut listener = wake::Listener::open(&config, &hex, recognizer.as_ref(), &mut vad)?;
             println!("listening; press Ctrl-C to stop");
             loop {
                 let text = listener.hear().await?;

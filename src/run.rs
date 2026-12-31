@@ -12,8 +12,8 @@ use crate::{
     },
     phrases::{self, Pin, Wake},
     pin, router,
+    speech::Recognizer,
     state::{Event, State},
-    tiny::Tiny,
     vad::Silero,
     wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
@@ -70,7 +70,7 @@ pub struct App {
     config: Config,
     hex: Hex,
     /// Absent when Hex does the listening, after a start phrase.
-    tiny: Option<Tiny>,
+    recognizer: Option<Recognizer>,
     judge: Option<Judge>,
     /// The window of the last message, offered first when Rino has to ask.
     last: Option<ax::Element>,
@@ -142,7 +142,7 @@ fn open_for_text(app: &window::Installed) -> Result<Target> {
 impl App {
     pub fn new(config: Config) -> Result<Self> {
         let hex = Hex::new(config.hex.clone())?;
-        let tiny = Tiny::for_config(&config)?;
+        let recognizer = Recognizer::for_config(&config)?;
         // Only the router uses it, and only if the settings ask for it.
         let judge = if config.router.on_this_mac {
             Judge::start(&config::data_dir()?.join("jev-style"))
@@ -152,7 +152,7 @@ impl App {
         Ok(Self {
             config,
             hex,
-            tiny,
+            recognizer,
             judge,
             last: None,
             last_boxes: Vec::new(),
@@ -206,15 +206,16 @@ impl App {
             };
             let listen = async {
                 let input = input.map_or_else(Input::open, Ok)?;
-                let tiny = self.tiny.as_ref();
-                let mut listener = Listener::new(&self.config, &self.hex, tiny, &mut vad, input);
-                let Some(tiny) = tiny else {
+                let recognizer = self.recognizer.as_ref();
+                let mut listener =
+                    Listener::new(&self.config, &self.hex, recognizer, &mut vad, input);
+                let Some(recognizer) = recognizer else {
                     let wake = listener.wait_for_start().await?;
                     return Ok(Some((wake, None)));
                 };
                 Ok(
                     match listener
-                        .wait_for_message(tiny, &mut unsent, &mut started_in, audio)
+                        .wait_for_message(recognizer, &mut unsent, &mut started_in, audio)
                         .await?
                     {
                         wake::Message::Finished { wake, draft } => {
@@ -360,7 +361,7 @@ impl App {
             let (draft, input) = draft.unzip();
             let mut listener = input
                 .map_or_else(Input::open, Ok)
-                .map(|i| Listener::new(&self.config, &self.hex, self.tiny.as_ref(), vad, i))
+                .map(|i| Listener::new(&self.config, &self.hex, self.recognizer.as_ref(), vad, i))
                 .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
                 .ok();
             loop {
@@ -552,7 +553,7 @@ impl App {
             Some(Listener::open(
                 &self.config,
                 &self.hex,
-                self.tiny.as_ref(),
+                self.recognizer.as_ref(),
                 vad,
             )?)
         } else {
@@ -646,7 +647,7 @@ impl App {
     /// Waits for a click or a spoken choice, for as long as it takes. An error
     /// when canceled.
     async fn wait_for_answer(&self, choices: &[String], vad: &mut Silero) -> Result<usize> {
-        let mut listener = Listener::open(&self.config, &self.hex, self.tiny.as_ref(), vad)
+        let mut listener = Listener::open(&self.config, &self.hex, self.recognizer.as_ref(), vad)
             .inspect_err(|e| tracing::warn!("clicks only: {e:#}"))
             .ok();
         if let Some(open) = &mut listener {

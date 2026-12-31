@@ -13,7 +13,7 @@ use crate::{
     phrases::{self, Exact, Wake},
     router::Chooser,
     run, setup, sound,
-    tiny::{Language, Languages, Tiny},
+    speech::{Language, Recognizer},
     vad::{FRAME, Segmenter, Silero},
     writer::{self, Kind, Reading, Scene, State, Step},
 };
@@ -53,15 +53,10 @@ pub struct Draft {
 #[derive(Debug, PartialEq)]
 struct Clip {
     samples: usize,
-    language: Language,
     text: String,
 }
 
 impl Draft {
-    fn language(&self) -> Option<Language> {
-        self.clips.last().map(|c| c.language)
-    }
-
     /// Someone may talk all day without the stop phrase, so only the newest
     /// `max_seconds` of speech are kept. Noise is not.
     fn add(&mut self, clip: Clip, max_seconds: usize) {
@@ -432,7 +427,7 @@ pub struct Listener<'a> {
     config: &'a Config,
     hex: &'a Hex,
     /// Without it, Hex transcribes.
-    tiny: Option<&'a Tiny>,
+    recognizer: Option<&'a Recognizer>,
     vad: &'a mut Silero,
     segmenter: Segmenter,
     /// For how long there has been no speech.
@@ -446,23 +441,23 @@ impl<'a> Listener<'a> {
     pub fn open(
         config: &'a Config,
         hex: &'a Hex,
-        tiny: Option<&'a Tiny>,
+        recognizer: Option<&'a Recognizer>,
         vad: &'a mut Silero,
     ) -> Result<Self> {
-        Ok(Self::new(config, hex, tiny, vad, Input::open()?))
+        Ok(Self::new(config, hex, recognizer, vad, Input::open()?))
     }
 
     pub fn new(
         config: &'a Config,
         hex: &'a Hex,
-        tiny: Option<&'a Tiny>,
+        recognizer: Option<&'a Recognizer>,
         vad: &'a mut Silero,
         input: Input,
     ) -> Self {
         Self {
             config,
             hex,
-            tiny,
+            recognizer,
             vad,
             segmenter: Segmenter::new(&config.vad),
             quiet_frames: 0,
@@ -528,9 +523,8 @@ impl<'a> Listener<'a> {
 
     /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
-        match self.tiny {
-            Some(tiny) if self.expects_answer => tiny.transcribe_answer(audio),
-            Some(tiny) => tiny.transcribe(audio, Language::English),
+        match self.recognizer {
+            Some(recognizer) => recognizer.transcribe(audio),
             None => self.hex.transcribe(audio).await,
         }
     }
@@ -582,7 +576,7 @@ impl<'a> Listener<'a> {
     /// becomes the input that had the keyboard when it began.
     pub async fn wait_for_message(
         &mut self,
-        tiny: &Tiny,
+        recognizer: &Recognizer,
         draft: &mut Draft,
         started_in: &mut Option<Focus>,
         mut audio: Option<Vec<f32>>,
@@ -635,11 +629,9 @@ impl<'a> Listener<'a> {
                 Some(Click::Send) => {
                     // Include what is being said right now.
                     if let Some(audio) = utterance.as_deref().or(self.segmenter.current()) {
-                        let language = tiny.language(audio, draft.language());
                         let clip = Clip {
                             samples: audio.len(),
-                            language,
-                            text: tiny.transcribe(audio, language)?,
+                            text: recognizer.transcribe(audio)?,
                         };
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
@@ -697,16 +689,14 @@ impl<'a> Listener<'a> {
                     continue;
                 }
                 let quiet_since = Instant::now();
-                let language = tiny.language(&audio, draft.language());
-                let text = tiny.transcribe(&audio, language)?;
-                tracing::info!("heard {language:?} {text:?}");
+                let text = recognizer.transcribe(&audio)?;
+                tracing::info!("heard {:?} {text:?}", settings::language());
                 if text.is_empty() {
                     show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
                 let clip = |text| Clip {
                     samples: audio.len(),
-                    language,
                     text,
                 };
                 match ending(&text, self.config) {
@@ -744,8 +734,7 @@ impl<'a> Listener<'a> {
             } else if is_speaking && !is_hex_dictating && Instant::now() >= next_refresh {
                 let started = Instant::now();
                 let current = self.segmenter.current().unwrap_or_default();
-                let language = tiny.language(current, draft.language());
-                let rough = tiny.transcribe_once(current, language)?;
+                let rough = recognizer.draft(current)?;
                 show("Listening…".into(), true, draft.text(&rough));
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
@@ -770,7 +759,6 @@ impl<'a> Listener<'a> {
                         (Outcome::Rest(rest), _) => Some(rest.clone()),
                         (_, begun) => begun.map(str::to_owned),
                     };
-                    let language = draft.language();
                     *draft = Draft::default();
                     check = None;
                     is_clicked = false;
@@ -790,7 +778,6 @@ impl<'a> Listener<'a> {
                     if let Some(rest) = rest {
                         let clip = Clip {
                             samples: 0,
-                            language: language.unwrap_or(Language::English),
                             text: rest.clone(),
                         };
                         draft.add(clip, MAX_DRAFT_SECONDS);
@@ -962,13 +949,12 @@ impl<'a> Listener<'a> {
                     Ok(Outcome::Told("I'm here", "Rino hears you.".into()))
                 }
                 (Kind::Language, _) => {
-                    let languages = match what.as_str() {
-                        "english" => Languages::Only(Language::English),
-                        "hindi" => Languages::Only(Language::Hindi),
-                        "both" => Languages::Both,
-                        _ => return Ok(Outcome::Told("Not changed yet", "Which language: English, Hindi or both? For example: “Change the Rino language to Hindi.”".into())),
+                    let language = match what.as_str() {
+                        "english" => Language::English,
+                        "hindi" => Language::Hindi,
+                        _ => return Ok(Outcome::Told("Not changed yet", "Which language: English or Hindi? For example: “Change the Rino language to Hindi.”".into())),
                     };
-                    let name = settings::set_languages(languages);
+                    let name = settings::set_language(language);
                     Ok(Outcome::Told(
                         "Setting changed",
                         format!("Rino now listens for {name}."),
@@ -1090,7 +1076,6 @@ mod tests {
         for n in [1.0, 2.0, 3.0] {
             let clip = Clip {
                 samples: 4 * RATE,
-                language: Language::English,
                 text: format!("part {n}"),
             };
             draft.add(clip, 10);
@@ -1099,7 +1084,6 @@ mod tests {
         assert_eq!(draft.text(""), "part 2 part 3");
         let noise = Clip {
             samples: 60 * RATE,
-            language: Language::English,
             text: String::new(),
         };
         draft.add(noise, 10);

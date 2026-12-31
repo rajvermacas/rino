@@ -1,10 +1,7 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
 use super::{hud, inject};
-use crate::{
-    setup,
-    tiny::{Language, Languages},
-};
+use crate::{setup, speech::Language};
 use anyhow::anyhow;
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -30,11 +27,8 @@ const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
 const LANGUAGE: &str = "Language";
-const LANGUAGES: [(&str, Languages); 3] = [
-    ("English and Hindi", Languages::Both),
-    ("English", Languages::Only(Language::English)),
-    ("Hindi", Languages::Only(Language::Hindi)),
-];
+const LANGUAGES: [(&str, Language); 2] =
+    [("English", Language::English), ("Hindi", Language::Hindi)];
 
 /// The LLMs that read and write for the speaker. The first is the default.
 const MODEL: &str = "WritingModel";
@@ -105,7 +99,7 @@ define_class!(
         #[unsafe(method(chooseLanguage:))]
         fn choose_language_action(&self, sender: &NSPopUpButton) {
             save_choice(sender, LANGUAGE);
-            hud::languages_changed();
+            hud::language_changed();
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -212,23 +206,21 @@ fn item(
     item
 }
 
-/// The languages to listen for, from any thread.
-pub fn languages() -> Languages {
+/// The language to listen for, from any thread.
+pub fn language() -> Language {
     chosen(LANGUAGE, &LANGUAGES)
 }
 
-/// The languages, for a small space.
-pub fn languages_in_short() -> &'static str {
-    match languages() {
-        Languages::Both => "Eng + Hindi",
-        Languages::Only(Language::English) => "English",
-        Languages::Only(Language::Hindi) => "Hindi",
-    }
+/// The name of the language that is chosen, from any thread.
+pub fn language_name() -> &'static str {
+    let language = language();
+    let choice = LANGUAGES.iter().find(|(_, l)| *l == language);
+    choice.unwrap_or(&LANGUAGES[0]).0
 }
 
-/// Listens for these languages from now on, from any thread. Returns their name.
-pub fn set_languages(languages: Languages) -> &'static str {
-    let choice = LANGUAGES.iter().find(|(_, l)| *l == languages);
+/// Listens for this language from now on, from any thread. Returns its name.
+pub fn set_language(language: Language) -> &'static str {
+    let choice = LANGUAGES.iter().find(|(_, l)| *l == language);
     let name = choice.unwrap_or(&LANGUAGES[0]).0;
     save_name(LANGUAGE, &NSString::from_str(name));
     DispatchQueue::main().exec_async(move || {
@@ -416,7 +408,7 @@ impl Settings {
             sel!(chooseLanguage:),
             255.0,
             &LANGUAGES,
-            languages(),
+            language(),
         );
         let model = choice_menu(main, &target, sel!(chooseModel:), 173.0, &MODELS, model());
         let effort = choice_menu(

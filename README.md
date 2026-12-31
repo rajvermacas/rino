@@ -33,8 +33,8 @@ Say "in a side chat, ask what this means" or "btw, what does this mean", and Rin
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 
-Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
-English letters: "ise theek kar do". To change what it listens for, say "change the Rino
+Rino listens for English or for Hindi, which it writes in English letters: "ise theek kar
+do". English is on at first. To change it, say "change the Rino
 language to Hindi" or "Rino ki language English kar do", or use the settings. By voice,
 this needs the LLM.
 
@@ -103,8 +103,9 @@ speech in memory. What it hears and where it types it is also logged on this Mac
 only by you. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 
-Rino understands English and Hindi. If you speak only one, choose it under **Language**
-in the settings.
+Choose English or Hindi under **Language** in the settings. English is written by
+Moonshine Medium and Hindi by TinyASR, also when it has English words in it. Only the
+model in use is in memory.
 
 A message goes to the text box where you began speaking. If the cursor is in none,
 it goes to the box you last used in that window, or else the LLM chooses the one it fits. To use another box of that
@@ -139,6 +140,8 @@ reasoning effort are in the settings. OpenCode says how long each model keeps th
 ## Third-party code
 
 `vendor/tinyasr` is [TinyASR](https://github.com/dkaraush/tinyasr) at commit c2e03f2,
-and `assets/tinyasr-en.tzf` is its English model, both under Apache 2.0. The version
+and `assets/tinyasr-hi.tzf` is its Hindi model, both under Apache 2.0. The version
 on crates.io can't favour expected phrases, which Rino needs.
+`scripts/moonshine.sh` downloads [Moonshine Medium](https://github.com/moonshine-ai/moonshine),
+MIT, about 270 MB, which `scripts/bundle.sh` puts into Rino.app.
 `assets/silero_vad.onnx` is [Silero VAD](https://github.com/snakers4/silero-vad), MIT.

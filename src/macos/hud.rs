@@ -49,7 +49,7 @@ static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static WANTED: Mutex<Option<View>> = Mutex::new(None);
 const HELD_RETRY: Duration = Duration::from_millis(50);
-/// What the pill says before the languages.
+/// What the pill says before the language.
 const READY: &str = "Ready · ";
 /// Something Rino did, and until when to say so.
 static NOTICE: Mutex<Option<(View, Instant)>> = Mutex::new(None);
@@ -211,7 +211,7 @@ pub fn notice(status: &str, text: String) {
     });
 }
 
-/// Shrinks to a small pill that says Rino is listening, and for which languages, once
+/// Shrinks to a small pill that says Rino is listening, and for which language, once
 /// a notice was seen.
 pub fn idle() {
     let notice = NOTICE
@@ -224,14 +224,14 @@ pub fn idle() {
         return show(view);
     }
     show(View {
-        status: format!("{READY}{}", settings::languages_in_short()),
+        status: format!("{READY}{}", settings::language_name()),
         mute: "Mute",
         ..View::default()
     });
 }
 
-/// Shows the languages in the pill again, if it is there.
-pub fn languages_changed() {
+/// Shows the language in the pill again, if it is there.
+pub fn language_changed() {
     DispatchQueue::main().exec_async(|| {
         let is_ready = PANEL.with_borrow(|panel| {
             let view = panel.as_ref().and_then(|p| p.shown.as_ref());
