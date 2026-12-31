@@ -23,8 +23,8 @@ start_phrase_alone = [
     "here i know", "here we know", "hey you know", "hey we know", "hey i know",
     "here you know", "pay rhino", "we know", "why no",
 ]
-# Without require_start_phrase, only the model on
-# this Mac decides whether you have finished, so the phrases below do nothing. With
+# Without require_start_phrase, the LLM decides whether you have finished, and the
+# phrases below only count when it can't be reached. With
 # require_start_phrase it must also be Hex's own stop phrase (`hex settings get labs.stop_phrase_text`).
 stop_phrase = "yeah done"
 # Other phrases that do the same.

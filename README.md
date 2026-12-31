@@ -16,8 +16,9 @@ Rino's microphone off until you press **Unmute**. Text not yet sent
 stays.
 
 Any other closing remark works too, such as "that's everything from my side" or "bhej do".
-The LLM that reads your message notices it and leaves it out. If the LLM can't be
-reached, Rino still knows the common ones.
+The LLM that reads your message notices it and leaves it out. It judges by what you mean,
+not by the marks that speech recognition adds. Without the LLM, Rino only knows the
+common ones.
 
 Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
 the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
@@ -125,7 +126,7 @@ wording, but the same meaning and language. If the LLM fails, or its text is ver
 different, your own words are typed. It starts before Rino knows whether you want
 something done, so it gets the words of requests too. A message that breaks off waits for
 more, or for "send it now". Without a key for the LLM, with Jev off or `on_this_mac` set,
-or with a start phrase, your words are typed as they are and never sent by themselves.
+or with a start phrase, your words are typed as they are, and only sent after a closing remark.
 
 An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key, model and

@@ -277,6 +277,16 @@ impl Check {
         }
     }
 
+    /// Whether there was nothing to send but "send it now".
+    fn is_only_closing(&self) -> bool {
+        let reading = self.reading.as_ref();
+        reading.is_some_and(|r| {
+            let is_empty = r.message(&self.heard).is_empty();
+            // Naming a box is no closing remark.
+            r.state == State::Send && r.place.is_none() && !r.has_instruction() && is_empty
+        })
+    }
+
     /// Whether to send the message now.
     fn is_due(&self) -> bool {
         let Some(reading) = &self.reading else {
@@ -534,6 +544,8 @@ impl<'a> Listener<'a> {
         let mut is_hex_dictating = false;
         // Whether `draft` may still become a request once the speaker goes on.
         let mut is_broken_off = false;
+        // Whether Send was clicked before the LLM had read the message.
+        let mut is_clicked = false;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -545,6 +557,7 @@ impl<'a> Listener<'a> {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
                     check = None;
+                    is_clicked = false;
                     self.segmenter.ignore_current();
                     hud::idle();
                     tracing::info!("cleared");
@@ -562,7 +575,14 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
-                    let check = check.filter(|c| c.heard == said);
+                    let check_of_all = check.take().filter(|c| c.heard == said);
+                    if check_of_all.as_ref().is_some_and(|c| !c.task.is_empty()) {
+                        check = check_of_all;
+                        is_clicked = true;
+                        show("Sending…".into(), false, said);
+                        continue;
+                    }
+                    let check = check_of_all;
                     let exact = check.as_ref().and_then(Check::exact);
                     let said = match &check {
                         Some(check) => check.said(),
@@ -623,6 +643,13 @@ impl<'a> Listener<'a> {
                     }
                     Ending::None => {
                         let heard = draft.text(&text);
+                        // Nothing to send yet, and no part of what comes next.
+                        let ended = phrases::strip_stop(&heard, config).filter(|_| !reads);
+                        if ended.is_some_and(str::is_empty) {
+                            *draft = Draft::default();
+                            show(waiting.clone(), false, String::new());
+                            continue;
+                        }
                         // Runs while Jev looks for a request, since most are messages.
                         // Its answer is dropped if this is a request.
                         let window = started_in.as_ref();
@@ -640,6 +667,7 @@ impl<'a> Listener<'a> {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
                                     check = None;
+                                    is_clicked = false;
                                     // What was said meanwhile belongs here, not where
                                     // the request was made.
                                     *started_in = ax::focus();
@@ -683,10 +711,18 @@ impl<'a> Listener<'a> {
                 // Long speech takes longer to redo, so do it less often.
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
             } else if let Some(check) = check.as_mut().filter(|_| !is_speaking) {
-                if check.poll() && check.is_waiting() {
+                let is_read = check.poll();
+                if is_read && check.is_only_closing() {
+                    // No part of what comes next.
+                    *draft = Draft::default();
+                    is_clicked = false;
+                    show(waiting.clone(), false, String::new());
+                    continue;
+                }
+                if is_read && check.is_waiting() {
                     show(by_remark.clone(), false, draft.text(""));
                 }
-                if check.is_due() {
+                if check.is_due() || (is_clicked && check.task.is_empty()) {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
                     return Ok(self.finished(check.said(), check.exact(), draft));
                 }

@@ -32,14 +32,19 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "open Reddit and look for cat pictures" -> [{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
-const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". "..." marks a trailing voice.
+const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". What stands at the end has no mark, whether it is finished or not. The marks before it are just as unreliable: speech recognition puts ".", "?" or "..." wherever they paused, also in the middle of a sentence, and starts again with a capital. Read across the marks: "I want the? Button to be? Blue" is one finished sentence.
 Answer only with JSON: {"state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null}
 
 state:
-"cut" - the last words are broken off, or they say that more is coming: "let me think", "there are two things", "and also".
+"cut" - they are in the middle of it: the last thought needs more words, or they say or show that more is coming: "let me think", "there are two things", "and also".
 "open" - whole sentences, but only background or remarks so far; what they want hasn't come.
 "done" - it holds a request, a question or an answer, and the last sentence is whole. More could always follow; that doesn't matter.
-"send" - they end by telling you, not the reader of the message, to send it now or that this was all: "send it now", "that's all", "bhej do". Not when it only says where to send it, asks for something to be sent, or quotes such words.
+"send" - they end by telling you, not the reader of the message, to send it now or that this was all: "send it now", "that's all", "yeah, it's done", "bhej do". This comes before all else: closing words at the end make it "send", whatever stands before them, also without a pause. "Send this to the terminal" only says where, so it is not "send". Nor when it asks for something to be sent, or quotes such words.
+
+If there are no closing words, forget the marks and ask what the last words mean. Someone thinking aloud stops anywhere: after "that", "the", "to", "and", "if"; after a condition or a time without what follows from it; after a thing without what to do with it; after starting over. Someone who has finished has said what they want or asked their question, even with bad grammar, in the wrong order or in very few words. How they speak, with only the end that matters:
+cut: "and also make sure that" | "so does it mean that" | "I want it to be" | "can you check if the" | "what I'm trying to say is" | "is it because of" | "so whenever I open the settings" | "when I click on it and nothing comes up" | "let's say I am in the browser" | "in that case" | "if the file is too big then" | "the button on the left side" | "for the search page" | "not the first one, rather" | "it should not be like" | "for example" | "there is one more problem" | "I have two questions" | "first it reads the file, then" | "so earlier there were two buttons, one was the blue one and" | "compare the speed and the" | "add a menu and also" | "go ahead and do it, and also" | "it works but" | "main chahta hoon ki" | "agar main ye button dabaun" | "maan lo ki file nahi mili to" | "pehle wala theek hai lekin" | "uske baad"
+done: "so what does it mean" | "is that it" | "why" | "what is it for exactly" | "what does it depend on" | "why is it like that" | "how does it know that" | "what is it for" | "yes, do that" | "fix it" | "and push it" | "not this one, the other one" | "I mean the blue one" | "the search is slow, why" | "is it possible or not" | "check once if it is working or not" | "when I click on it nothing comes up, so fix that" | "if the file is too big then show a message" | "in one line, what does it do" | "the first one, I think" | "it still doesn't work" | "okay, leave it then" | "you get my point" | "ye sahi hai kya" | "agar file nahi mili to kya hoga" | "pehle wala theek hai, wahi rakho" | "haan kar do" | "samajh mein nahi aaya"
+Speech recognition garbles endings, so a strange last word is no sign that they broke off: "do you see the jeff style one", "say send it or stop frays", "that is why it sends to the clawed good" are done. Someone who asked or requested something earlier and then ends on a whole thought is done too: "can you add that? I should be able to open apps and navigate also", "it rejects it if there are less than 3 words". If the last words could be either, choose cut only if a listener would wait for the rest.
 
 leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, "let me think", and closing words to you such as "send it now" or "that's all". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
 
@@ -56,6 +61,7 @@ With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix
 "I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
 "Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
 "Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null,"text":null}
+"Is it possible that? The page is? Slow because of the images" -> {"state":"done","leave_out":[],"box":null,"text":"Is it possible that the page is slow because of the images?"}
 "make the title blue send it now" -> {"state":"send","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
 "The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
 "Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
@@ -108,7 +114,8 @@ impl Reading {
         let at = closing.filter(|c| !c.is_empty()).and_then(|closing| {
             let start = said.to_ascii_lowercase().rfind(&closing)?;
             let after = &said[start + closing.len()..];
-            (!after.contains(char::is_alphanumeric)).then_some(start)
+            let is_word = !said[..start].ends_with(char::is_alphanumeric);
+            (is_word && !after.contains(char::is_alphanumeric)).then_some(start)
         });
         at.map_or(said, |start| said[..start].trim_end())
     }
@@ -191,6 +198,8 @@ pub async fn read(config: &LlmConfig, said: &str, boxes: &[String]) -> Result<Re
         .zip(boxes)
         .map(|(i, name)| (i.to_string(), name.as_str().into()))
         .collect();
+    // The small speech model puts a mark at every pause, whatever was meant.
+    let said = said.trim_end_matches(|c: char| c.is_whitespace() || ".?!…,।".contains(c));
     let input = json!({"said": said, "boxes": boxes});
     reading_of(&ask(config, READ, &input.to_string()).await?)
 }
@@ -388,6 +397,7 @@ mod tests {
             ended.without_closing("Send it now is wrong"),
             "Send it now is wrong"
         );
+        assert_eq!(read("send", &["do"]).without_closing("Undo"), "Undo");
         assert!(!ended.has_instruction());
         assert!(read("send", &["In the chat,", "send it now"]).has_instruction());
         assert!(read("done", &["In the chat,"]).has_instruction());

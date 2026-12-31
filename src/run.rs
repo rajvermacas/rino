@@ -144,11 +144,10 @@ impl App {
         let hex = Hex::new(config.hex.clone())?;
         let tiny = Tiny::for_config(&config)?;
         // Only the router uses it, and only if the settings ask for it.
-        let judge = match tiny {
-            Some(_) if config.jev.on_this_mac => {
-                Judge::start(&config::data_dir()?.join("jev-style"))
-            }
-            _ => None,
+        let judge = if config.jev.on_this_mac {
+            Judge::start(&config::data_dir()?.join("jev-style"))
+        } else {
+            None
         };
         Ok(Self {
             config,
