@@ -100,15 +100,12 @@ fn show(status: String, is_live: bool, text: String) {
 }
 
 /// Waits until the window in front looks finished: a new title, or none for a while,
-/// that stays. `false` if the speaker clicks Cancel.
-async fn settle(before: Option<String>) -> bool {
+/// that stays.
+async fn settle(before: Option<String>) {
     let start = Instant::now();
     let mut last = before.clone();
     let mut since = start;
     while start.elapsed() < Duration::from_secs(8) {
-        if hud::take_click() == Some(Click::Cancel) {
-            return false;
-        }
         let title = ax::focus().map(|w| w.title());
         if title != last {
             last = title;
@@ -120,7 +117,13 @@ async fn settle(before: Option<String>) -> bool {
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
-    true
+}
+
+/// Ends once the speaker clicks Stop.
+async fn stop_click() {
+    while hud::take_click() != Some(Click::Cancel) {
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 fn busy(status: &str, said: &str) {
@@ -200,6 +203,10 @@ fn ending(text: &str, config: &Config) -> Ending {
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Done,
+    /// Done, and another app is in front because of it.
+    Opened,
+    /// Nothing was tried, because the window has nothing to do it with, or not yet.
+    Missing,
     /// Nothing to do: it is a message.
     Message,
     Unfinished,
@@ -481,8 +488,8 @@ impl<'a> Listener<'a> {
                             let outcome = self.carry_out(started_in.as_ref(), said).await;
                             is_broken_off = outcome == Outcome::Unfinished;
                             match outcome {
-                                Outcome::Message | Outcome::Unfinished => {}
-                                Outcome::Done | Outcome::Stopped(_) => {
+                                Outcome::Message | Outcome::Missing | Outcome::Unfinished => {}
+                                Outcome::Done | Outcome::Opened | Outcome::Stopped(_) => {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
                                     if let Outcome::Stopped(step) = outcome {
@@ -530,19 +537,36 @@ impl<'a> Listener<'a> {
         if said.is_empty() || !jev.enabled || jev.on_this_mac {
             return Outcome::Message;
         }
-        let outcome = self.try_to_carry_out(window, said, false).await;
-        outcome.unwrap_or_else(|e| {
-            tracing::warn!("not done: {e:#}");
-            Outcome::Message
-        })
+        // Stop drops the work wherever it waits, so nothing is typed or clicked after it.
+        let outcome = tokio::select! {
+            biased;
+            () = stop_click() => {
+                tracing::info!("stopped by click");
+                return Outcome::Done;
+            }
+            outcome = self.try_to_carry_out(window, said, false) => outcome,
+        };
+        match outcome {
+            Ok(Outcome::Opened) => Outcome::Done,
+            Ok(Outcome::Missing) => Outcome::Message,
+            Ok(outcome) => outcome,
+            Err(e) => {
+                tracing::warn!("not done: {e:#}");
+                Outcome::Message
+            }
+        }
     }
 
     /// Does several things in a row, and looks at the window again before each.
-    async fn take_steps(&self, app: &str, title: &str, said: &str) -> Result<Outcome> {
+    async fn take_steps(&self, window: Option<&Focus>, said: &str) -> Result<Outcome> {
         busy("Planning…", said);
-        let steps = writer::plan(&self.config.llm, app, title, said).await?;
+        let app = window.map_or("", Focus::app_name);
+        let title = window.map(Focus::title).unwrap_or_default();
+        let steps = writer::plan(&self.config.llm, app, &title, said).await?;
         tracing::info!("steps: {steps:?}");
         let count = steps.len();
+        // The app to go on in. If the speaker turns to another one, that ends the steps.
+        let mut pid = window.map(Focus::pid);
         for (i, step) in steps.into_iter().enumerate() {
             let before = ax::focus().map(|w| w.title());
             let text = match &step {
@@ -550,42 +574,51 @@ impl<'a> Listener<'a> {
                 Step::Do(what) => what.clone(),
             };
             busy(&format!("Step {} of {count}", i + 1), &text);
+            if pid.is_some() && ax::focus().map(|w| w.pid()) != pid {
+                tracing::warn!("step {}: another app is in front now", i + 1);
+                return Ok(Outcome::Stopped(text));
+            }
             let result = match step {
-                Step::Site(address) => window::open_site(&address).map(|()| Outcome::Done),
+                Step::Site(address) => window::open_site(&address).map(|()| Outcome::Opened),
                 Step::Do(what) => self.take_step(&what).await,
             };
             match result {
                 Ok(Outcome::Done) => {}
+                Ok(Outcome::Opened) => pid = None,
                 // Something to say in a chat, which waits for "send it".
                 Ok(Outcome::Message) if i + 1 == count => return Ok(Outcome::Rest(text)),
+                Ok(Outcome::Stopped(what)) => return Ok(Outcome::Stopped(what)),
                 Ok(_) => return Ok(Outcome::Stopped(text)),
                 Err(e) => {
                     tracing::warn!("step {}: {e:#}", i + 1);
                     return Ok(Outcome::Stopped(text));
                 }
             }
-            if i + 1 < count && !settle(before).await {
-                tracing::info!("steps cancelled");
-                return Ok(Outcome::Done);
+            if i + 1 < count {
+                settle(before).await;
+                pid = pid.or_else(|| ax::focus().map(|w| w.pid()));
             }
         }
         Ok(Outcome::Done)
     }
 
-    /// A page may still be loading, so this tries again for a while.
+    /// A page may still be loading, so this looks again for a while. It never repeats
+    /// something that it tried, which may have worked after all.
     async fn take_step(&self, what: &str) -> Result<Outcome> {
         let mut tries = 0;
+        let mut pid = None;
         loop {
             tries += 1;
             let window = ax::focus();
+            let now = window.as_ref().map(Focus::pid);
+            ensure!(pid.is_none() || now == pid, "another app is in front now");
+            pid = now;
             // Boxed, because a step is carried out like a request of its own.
-            let outcome = Box::pin(self.try_to_carry_out(window.as_ref(), what, true)).await;
-            if tries == STEP_TRIES || matches!(outcome, Ok(Outcome::Done | Outcome::Message)) {
-                return outcome;
+            let outcome = Box::pin(self.try_to_carry_out(window.as_ref(), what, true)).await?;
+            if tries == STEP_TRIES || outcome != Outcome::Missing {
+                return Ok(outcome);
             }
-            if let Err(e) = outcome {
-                tracing::info!("trying again: {e:#}");
-            }
+            tracing::info!("nothing to do it with yet, looking again");
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
     }
@@ -613,20 +646,15 @@ impl<'a> Listener<'a> {
         let command = Jev::new(&self.config.jev)?
             .command(said, is_step, &names, &scene)
             .await?;
-        let not_done = || {
-            if is_step {
-                Outcome::Stopped(said.to_owned())
-            } else {
-                Outcome::Message
-            }
-        };
-        let done = |is_done: bool| if is_done { Outcome::Done } else { not_done() };
         match (command, window) {
             (Some(Command::Unfinished), _) => Ok(Outcome::Unfinished),
             (Some(Command::Message), _) => Ok(Outcome::Message),
-            (Some(Command::Steps), _) => self.take_steps(app, &title, said).await,
-            (Some(Command::Open(app)), _) => Ok(done(open(&apps.swap_remove(app)))),
-            (Some(Command::Click), Some(window)) => Ok(done(self.click(window, said).await?)),
+            (Some(Command::Steps), _) if !is_step => self.take_steps(window, said).await,
+            (Some(Command::Open(app)), _) => {
+                ensure!(open(&apps.swap_remove(app)), "it didn't open");
+                Ok(Outcome::Opened)
+            }
+            (Some(Command::Click), Some(window)) => self.click(window, said).await,
             (Some(Command::Write(id, after)), Some(window)) => {
                 let target = targets.iter().find(|t| t.info.id == id);
                 let target = target.context("the text box is gone")?;
@@ -641,18 +669,20 @@ impl<'a> Listener<'a> {
                     tokio::time::sleep(Duration::from_millis(400)).await;
                     let ask = format!("Post or send the text just written in “{label}”");
                     // The text is in its box already, so it isn't a message any more.
-                    if !self.click(window, &ask).await.unwrap_or(false) {
-                        tracing::warn!("written, but not sent");
+                    let sent = self.click(window, &ask).await;
+                    if !matches!(sent, Ok(Outcome::Done)) {
+                        tracing::warn!("written, but not sent: {sent:?}");
+                        return Ok(Outcome::Stopped("Written, but not sent".into()));
                     }
                 }
                 Ok(Outcome::Done)
             }
-            _ => Ok(not_done()),
+            _ => Ok(Outcome::Missing),
         }
     }
 
-    /// Clicks what does `said` in `window`. Whether it worked.
-    async fn click(&self, window: &Focus, said: &str) -> Result<bool> {
+    /// Clicks what does `said` in `window`.
+    async fn click(&self, window: &Focus, said: &str) -> Result<Outcome> {
         busy("Looking at the window…", said);
         let mut controls = window.controls();
         let picture = screen::picture(window.pid());
@@ -674,10 +704,12 @@ impl<'a> Listener<'a> {
                 let spot = picture.and_then(|p| p.spot(x, y));
                 Clickable::Spot(window.pid(), spot.context("no such place")?)
             }
-            None => return Ok(false),
+            None => return Ok(Outcome::Missing),
         };
         // The window may have changed in the meantime.
-        Ok(window.is_current() && place.click())
+        ensure!(window.is_current(), "another window is in front now");
+        ensure!(place.click(), "the click may not have worked");
+        Ok(Outcome::Done)
     }
 
     /// Sends `text`, the beginning of `draft`.

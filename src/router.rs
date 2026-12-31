@@ -209,24 +209,27 @@ fn first_chars(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
+/// For a server that gets what was said, and a key.
+pub fn private_client(url: &str, timeout_ms: u64) -> Result<reqwest::Client> {
+    let url = reqwest::Url::parse(url)?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "it must be https, or http on this Mac: it receives your dictation"
+    );
+    let mut http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .redirect(reqwest::redirect::Policy::none());
+    if local {
+        http = http.no_proxy();
+    }
+    Ok(http.build()?)
+}
+
 impl<'a> Jev<'a> {
     pub fn new(config: &'a JevConfig) -> Result<Self> {
-        let url = reqwest::Url::parse(&config.url).context("jev.url")?;
-        let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        ensure!(
-            url.scheme() == "https" || (url.scheme() == "http" && local),
-            "jev.url must be https, or http on this Mac: it receives your dictation"
-        );
-        let mut http = reqwest::Client::builder()
-            .timeout(Duration::from_millis(config.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none());
-        if local {
-            http = http.no_proxy();
-        }
-        Ok(Self {
-            config,
-            http: http.build()?,
-        })
+        let http = private_client(&config.url, config.timeout_ms).context("jev.url")?;
+        Ok(Self { config, http })
     }
 
     async fn ask(&self, body: &Value) -> Result<Value> {

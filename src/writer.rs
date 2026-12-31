@@ -1,13 +1,13 @@
 //! Turns a spoken request, such as "comment great video", into the text for a box.
 //! An LLM does this, because Jev can only choose.
 
-use crate::{config::LlmConfig, macos::settings, setup};
+use crate::{config::LlmConfig, macos::settings, router, setup};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     sync::OnceLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const PROMPT: &str = "\
@@ -73,8 +73,6 @@ pub async fn write(
 
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &Value) -> Result<String> {
-    let key = setup::api_key(&config.api_key_env)
-        .with_context(|| format!("no {}", config.api_key_env))?;
     let body = json!({
         "model": settings::model(),
         "reasoning_effort": "low",
@@ -84,19 +82,18 @@ async fn ask(config: &LlmConfig, prompt: &str, input: &Value) -> Result<String> 
             {"role": "user", "content": input.to_string()},
         ],
     });
-    let reply: Value = reqwest::Client::builder()
-        .timeout(Duration::from_millis(config.timeout_ms))
-        .build()?
+    let mut post = router::private_client(&config.url, config.timeout_ms)
+        .context("llm.url")?
         .post(&config.url)
         .header("User-Agent", concat!("rino/", env!("CARGO_PKG_VERSION")))
         .header("x-opencode-session", session())
-        .bearer_auth(key)
-        .json(&body)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .json(&body);
+    if !config.api_key_env.is_empty() {
+        let key = setup::api_key(&config.api_key_env)
+            .with_context(|| format!("no {}", config.api_key_env))?;
+        post = post.bearer_auth(key);
+    }
+    let reply: Value = post.send().await?.error_for_status()?.json().await?;
     text_of(&reply)
 }
 
