@@ -57,7 +57,7 @@ Speech recognition garbles endings, so a strange last word is no sign that they 
 
 leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, "let me think", and closing words to you such as "send it now" or "that's all". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
 
-box: the number of the box that they tell you to use, by its name, its app or what runs in it. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code. null if they don't say where, or if no box fits. Talking about an app or box is not telling you to use it.
+box: the number of the box that they tell you to use, by its name, its app or what runs in it. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code. for a message, null if they don't say where, or if no box fits. Talking about an app or box is not telling you to use it.
 text: what goes into the box: what they said without leave_out, tidied up as a careful editor would. null if the state is "cut".
 - Correct spelling, grammar and punctuation. Drop fillers, false starts and words stuttered twice, but keep a repetition that stresses something ("very, very slow"); after a correction ("no, I mean"), keep only what they settled on. Join sentences that pauses broke up.
 - Speech recognition mishears. Put in the word they must have said where the rest of the text or the names of the boxes make it plain, as "Claude Code" for "cloud code". If you aren't sure, leave the word as it is.
@@ -159,6 +159,15 @@ impl Reading {
             (is_word && !after.contains(char::is_alphanumeric)).then_some(start)
         });
         at.map_or(said, |start| said[..start].trim_end())
+    }
+
+    /// Makes a message of a request that can't be done: all of it, but no closing words.
+    pub fn make_message(&mut self) {
+        let closing = self.leave_out.pop().filter(|_| self.state == State::Send);
+        self.leave_out = closing.into_iter().collect();
+        self.kind = Kind::Message;
+        self.place = None;
+        self.text = None;
     }
 
     /// What to type for `said`: the tidied text, or the speaker's own words if there is
@@ -419,6 +428,18 @@ fn session() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_cannot_be_done_is_typed_whole() {
+        let answer = r#"{"kind":"write","what":"return","state":"send","leave_out":["search for","send it now"],"box":1,"text":null}"#;
+        let mut reading = reading_of(answer).unwrap();
+        reading.make_message();
+        assert_eq!(
+            reading.message("search for jazz send it now"),
+            "search for jazz"
+        );
+        assert_eq!((reading.kind, reading.place), (Kind::Message, None));
+    }
 
     #[test]
     fn steps_are_read_in_order() {

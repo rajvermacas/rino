@@ -112,7 +112,8 @@ pub fn prepare(config: &Config) {
     }
     let name = &config.llm.api_key_env;
     let is_missing = !name.is_empty() && api_key(name).is_none();
-    if config.router.enabled && is_missing {
+    let is_online = config.router.enabled && !config.router.on_this_mac;
+    if is_online && is_missing {
         settings::open();
     }
 }

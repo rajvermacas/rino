@@ -7,12 +7,12 @@ effort, on made-up sentences.
 
 | | Jev | LLM |
 |---|---|---|
-| Actions recognised | 24 of 24 | 60 of 60, with the app, box and next step |
-| Messages recognised | 56 of 56 | 114 of 114 |
+| Actions recognised | 24 of 24 | 120 of 120, with the app, box and next step |
+| Messages recognised | 56 of 56 | 227 of 228 |
 | The right control to click | 29 of 30 | 30 of 30 |
 | Median time for one answer | 0.6 s | 1.4 s, 0 s more for messages, which need it anyway |
 
-The LLM's rows are from two runs with the final prompt, except for the clicks.
+The LLM's rows are from four runs, except for the clicks.
 
 Its answer has a fixed form (`response_format` with a JSON schema). All models in the
 settings accept that. In 222 sentences it was neither faster nor more accurate than asking

@@ -280,8 +280,11 @@ impl Check {
             return false;
         };
         match answer {
-            Ok(Ok(reading)) => {
+            Ok(Ok(mut reading)) => {
                 tracing::info!("{reading:?} after {:?}", self.quiet_since.elapsed());
+                if reading.kind != Kind::Message && !self.may_ask {
+                    reading.make_message();
+                }
                 self.reading = Some(reading);
             }
             Ok(Err(e)) => tracing::warn!("only a closing remark sends this: {e:#}"),
@@ -719,6 +722,10 @@ impl<'a> Listener<'a> {
                     if outcome == Outcome::Message {
                         // Its words are typed instead.
                         now.may_ask = false;
+                        if let Some(reading) = &mut now.reading {
+                            reading.make_message();
+                        }
+                        show(waiting.clone(), false, draft.text(""));
                         continue;
                     }
                     self.forget_old_audio(started)?;
@@ -886,20 +893,21 @@ impl<'a> Listener<'a> {
     ) -> Outcome {
         let window = window.filter(|w| w.is_current());
         let what = reading.what.as_deref().unwrap_or_default();
+        let what = what.trim().to_lowercase();
         let doing = async {
             match (reading.kind, window) {
                 (Kind::Message, _) => Ok(Outcome::Message),
                 (Kind::Steps, _) if !is_step => self.take_steps(window, said).await,
                 (Kind::Open, _) => {
                     let mut apps = window::installed_apps().into_iter();
-                    let Some(app) = apps.find(|a| a.name.eq_ignore_ascii_case(what)) else {
+                    let Some(app) = apps.find(|a| a.name.to_lowercase() == what) else {
                         return Ok(Outcome::Missing);
                     };
                     ensure!(open(&app), "it didn't open");
                     Ok(Outcome::Opened)
                 }
                 (Kind::Language, _) => {
-                    let languages = match what {
+                    let languages = match what.as_str() {
                         "english" => Languages::Only(Language::English),
                         "hindi" => Languages::Only(Language::Hindi),
                         "both" => Languages::Both,
