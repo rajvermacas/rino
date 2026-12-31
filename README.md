@@ -4,7 +4,7 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
 [Hex](https://github.com/anomalyco/hex).
 
     scripts/bundle.sh   # build
-    scripts/start.sh    # listen, with the OPENROUTER_KEY in ../.env
+    scripts/start.sh    # listen, with the OPENCODE_API_KEY in ../.env
 
 Just talk. When you have finished and stay silent for a moment, Rino sends it. You can also say **"send it now"** or "yeah done". A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
@@ -22,9 +22,8 @@ common ones.
 
 Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
 the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
-the app if needed and types only the message. Jev on OpenRouter decides whether the
-first thing you say is such a command. It gets the first words of
-each message.
+the app if needed and types only the message. Only the start of a message can be such a
+command.
 
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
@@ -32,7 +31,7 @@ text so far on the clipboard.
 Speak English, Hindi or a mix. Rino tells them apart by itself, and writes Hindi in
 English letters: "ise theek kar do". To change what it listens for, say "change the Rino
 language to Hindi" or "Rino ki language English kar do", or use the settings. By voice,
-this needs Jev on OpenRouter.
+this needs the LLM.
 
 What you say stays in the panel, however long you pause, until you send or clear it.
 Only the newest 30 minutes of speech are kept. To start with "Hey Rino"
@@ -40,9 +39,9 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 
 | Say | Effect |
 |---|---|
-| "Write it in my Claude Code session in VS Code, fix the login bug" | Jev picks the window and removes the instruction |
+| "Write it in my Claude Code session in VS Code, fix the login bug" | the LLM picks the window and removes the instruction |
 | no destination | goes to the input you were in when you started speaking |
-| "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias, without asking Jev |
+| "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias |
 | "... cancel prompt, yeah done" | throws the dictation away |
 | nothing, with the display off or the Mac locked | Rino stops listening until you are back |
 | "mute yourself" | mutes Rino and keeps the text; press Unmute to go on |
@@ -57,11 +56,11 @@ choices and types nothing. They stay up until you pick one or cancel.
 Copy `config.example.toml` to `~/Library/Application Support/rino/config.toml`.
 It lists every setting and its default, including other start phrases.
 
-Routing uses Jev on OpenRouter. The model for `on_this_mac` is not in the package: Rino looks in
+With `on_this_mac = true` under `[router]`, a small model on this Mac only picks the window,
+and nothing you dictate is sent away. It is not in the package: Rino looks in
 `~/Library/Application Support/rino/jev-style` for `venv`, a Python environment with
 `jev-style[mlx]`, and `model`, the files of `chaoliangUNSW/Jev-Style-0.8B-Decision-v3-MLX`
-(only `8bit` is needed). `scripts/start.sh --local` runs a Jev-style model
-on this Mac instead: private and about 0.5 s faster, but less accurate.
+(only `8bit` is needed).
 
 ## Commands
 
@@ -79,7 +78,7 @@ on this Mac instead: private and about 0.5 s faster, but less accurate.
 `scripts/update.sh` builds Rino and replaces the installed one without a password, if
 you own it (`sudo chown -R "$USER" /Applications/Rino.app` once after the package).
 On first launch, Rino asks for Accessibility and Microphone and opens its settings,
-where the OpenRouter key goes; it is kept in the login keychain. Settings (⚙) and Quit
+where the OpenCode key goes; it is kept in the login keychain. Settings (⚙) and Quit
 (✕) are on the pill and in the menu bar. The log of the latest launch is `~/Library/Logs/Rino.log`.
 
 Started from a terminal, Rino uses that terminal's permissions instead. The scripts
@@ -101,7 +100,7 @@ Rino understands English and Hindi. If you speak only one, choose it under **Lan
 in the settings.
 
 A message goes to the text box where you began speaking. If the cursor is in none,
-it goes to the box you last used in that window, or else Jev chooses the one it fits. To use another box of that
+it goes to the box you last used in that window, or else the LLM chooses the one it fits. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 
 Rino also does things in the current window, without asking first:
@@ -115,27 +114,20 @@ Rino also does things in the current window, without asking first:
 
 This can delete, buy or post something if you say so, or if Rino misunderstands you.
 
-To tell these apart, Rino sends the first words of each message, up to the first pause, to
-OpenRouter as soon as they are spoken, with the names of the boxes in that window. For a
-click it also sends the names of the buttons. It never takes or sends a picture.
+One LLM on OpenCode decides all this. At each pause it gets what you have said for this
+message, with the names of the app, the window, its text boxes and your apps. For a click it
+also gets the names of the buttons and links. Rino never takes or sends a picture.
 
-At each pause, an LLM on OpenCode gets all you have said for this message. It tells
-whether you broke off, may go on, or are done, and which words were only for Rino, such as
+In the same answer it tells whether you broke off, may go on, or are done, and which words were only for Rino, such as
 "send this to the terminal". The others are typed with better spelling, grammar and
 wording, but the same meaning and language. If the LLM fails, or its text is very
-different, your own words are typed. It starts before Rino knows whether you want
-something done, so it gets the words of requests too. A message that breaks off waits for
-more, or for "send it now". Without a key for the LLM, with Jev off or `on_this_mac` set,
+different, your own words are typed. A message that breaks off waits for
+more, or for "send it now". Without a key for the LLM, with `[router]` off or `on_this_mac` set,
 or with a start phrase, your words are typed as they are, and only sent after a closing remark.
 
-An LLM on OpenCode also writes the text for a box. It gets that one request, the app, the
+It also writes the text for a box. It gets that one request, the app, the
 window title and the name of the box. Its key, model and
 reasoning effort are in the settings. OpenCode says how long each model keeps the text.
-
-Each finished dictation is sent to OpenRouter with the names of your apps and of the
-text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set
-`on_this_mac = true` under `[jev]`, or turn Jev off. Rino only lets OpenRouter use
-providers with zero data retention, which delete the text once they have answered.
 
 ## Third-party code
 

@@ -1,5 +1,5 @@
 //! Turns a spoken request, such as "comment great video", into the text for a box.
-//! An LLM does this, because Jev can only choose.
+//! An LLM does this, and it also decides what is a request and what is a message.
 
 use crate::{config::LlmConfig, macos::settings, router, setup};
 use anyhow::{Context, Result, ensure};
@@ -33,7 +33,16 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
 const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". What stands at the end has no mark, whether it is finished or not. The marks before it are just as unreliable: speech recognition puts ".", "?" or "..." wherever they paused, also in the middle of a sentence, and starts again with a capital. Read across the marks: "I want the? Button to be? Blue" is one finished sentence.
-Answer only with JSON: {"state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null}
+Answer only with JSON: {"kind": "message" | "open" | "click" | "write" | "steps" | "language", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null}
+
+kind: decide this first. You also get the app and window in front, and the apps on this Mac.
+"message" - words to type, as in nearly every case. In a chat with an AI assistant, a code editor or a terminal, whatever the assistant could do is a message for it: "open a new branch", "search the code", "run the tests", "write a comment above it". So is a remark that asks for nothing, wherever they are: "this video is great". So is a question, a report or an example about using an app: "I opened Chrome", "if I say open Notes, what happens".
+"open" - only to bring up an app on this Mac: "open Notes", "Safari kholo", "switch back to VS Code". what: its name, exactly as in apps.
+"click" - to use one button, link or tab of this window: "play the first video", "next page", "start a new chat", "close this tab", "mute the video".
+"write" - to have a text made up for, or a search done in, one of the boxes of this window: "search for jazz", "write a nice comment on this", "the postcode is 4021". Not in an editor or a terminal. box: the one to write in, always. what: "return" for a search or a chat with a person, "send" for a comment, reply or mail that a button posts, "nothing" for a form or a note.
+"steps" - several of these in a row, or a website to go to: "open YouTube and search for jazz", "go to amazon.in".
+"language" - to change which language you, the voice app Rino, listen for: "change the Rino language to Hindi", "ab se dono suno". what: "english", "hindi", "both", or null if they don't say.
+what is null for the others. If step is true, this is one step of a request: never "steps", and "message" only for something to say in a chat. For all but a message, text is null, and state is "cut" if they broke off ("search for", "open Safari and"), else "done".
 
 state:
 "cut" - they are in the middle of it: the last thought needs more words, or they say or show that more is coming: "let me think", "there are two things", "and also".
@@ -57,20 +66,20 @@ text: what goes into the box: what they said without leave_out, tidied up as a c
 - What is fine already stays as it is. If they tell you the exact text, use exactly that.
 
 With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix login":
-"Can you check the" -> {"state":"cut","leave_out":[],"box":null,"text":null}
-"I looked at the login page. It is slow" -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
-"Okay, so I looked at the login page. It is slow. Find out why" -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
-"Add a dark mode. Let me think" -> {"state":"cut","leave_out":["Let me think"],"box":null,"text":null}
-"Is it possible that? The page is? Slow because of the images" -> {"state":"done","leave_out":[],"box":null,"text":"Is it possible that the page is slow because of the images?"}
-"make the title blue send it now" -> {"state":"send","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
-"The button should say go to the terminal. Change it" -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
-"Go to the Gemini chat and ask: why is the sky blue" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
-"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code" -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code"],"box":3,"text":"Why does the build fail?"}
-"For Gemini, just write a good morning and nothing else" -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else"],"box":1,"text":"good morning"}
-"Why did it go to Gemini and not to the terminal" -> {"state":"done","leave_out":[],"box":null,"text":"Why did it go to Gemini and not to the terminal?"}
-"Haan, ye theek hai, aage badho" -> {"state":"done","leave_out":[],"box":null,"text":"Haan, ye theek hai, aage badho."}
-"So the the list it don't refresh when I, when I add a item. Can you... No, not add, when I delete one. Can you see why is it happening" -> {"state":"done","leave_out":[],"box":null,"text":"The list doesn't refresh when I delete an item. Can you see why it is happening?"}
-"Gemny se poocho ki ye error kyun aa raha hai aur isko kaise theek kare" -> {"state":"done","leave_out":["Gemny se poocho ki"],"box":1,"text":"Ye error kyun aa raha hai, aur isko kaise theek karein?"}"#;
+"Can you check the" -> {"kind":"message","what":null,"state":"cut","leave_out":[],"box":null,"text":null}
+"I looked at the login page. It is slow" -> {"kind":"message","what":null,"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
+"Okay, so I looked at the login page. It is slow. Find out why" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
+"Add a dark mode. Let me think" -> {"kind":"message","what":null,"state":"cut","leave_out":["Let me think"],"box":null,"text":null}
+"Is it possible that? The page is? Slow because of the images" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"Is it possible that the page is slow because of the images?"}
+"make the title blue send it now" -> {"kind":"message","what":null,"state":"send","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
+"The button should say go to the terminal. Change it" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
+"Go to the Gemini chat and ask: why is the sky blue" -> {"kind":"message","what":null,"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
+"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code" -> {"kind":"message","what":null,"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code"],"box":3,"text":"Why does the build fail?"}
+"For Gemini, just write a good morning and nothing else" -> {"kind":"message","what":null,"state":"done","leave_out":["For Gemini, just write a","and nothing else"],"box":1,"text":"good morning"}
+"Why did it go to Gemini and not to the terminal" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"Why did it go to Gemini and not to the terminal?"}
+"Haan, ye theek hai, aage badho" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"Haan, ye theek hai, aage badho."}
+"So the the list it don't refresh when I, when I add a item. Can you... No, not add, when I delete one. Can you see why is it happening" -> {"kind":"message","what":null,"state":"done","leave_out":[],"box":null,"text":"The list doesn't refresh when I delete an item. Can you see why it is happening?"}
+"Gemny se poocho ki ye error kyun aa raha hai aur isko kaise theek kare" -> {"kind":"message","what":null,"state":"done","leave_out":["Gemny se poocho ki"],"box":1,"text":"Ye error kyun aa raha hai, aur isko kaise theek karein?"}"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,9 +93,41 @@ pub enum State {
     Send,
 }
 
+/// What the speaker wants with their words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// To have them typed.
+    #[default]
+    Message,
+    /// To open the app called `what`.
+    Open,
+    /// To click something in the window.
+    Click,
+    /// To have something written into a box, with `what` to do after it.
+    Write,
+    /// Several of these.
+    Steps,
+    /// To be understood in the language `what`.
+    Language,
+}
+
+/// What the speaker sees.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub app: String,
+    pub title: String,
+    pub boxes: Vec<String>,
+    /// Those that can be opened.
+    pub apps: Vec<String>,
+}
+
 /// What a message looks like at a pause.
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct Reading {
+    #[serde(default)]
+    pub kind: Kind,
+    pub what: Option<String>,
     pub state: State,
     #[serde(default)]
     leave_out: Vec<String>,
@@ -191,17 +232,43 @@ fn once(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
     (text.rfind(part) == Some(start) && !is_inside).then_some(start..end)
 }
 
-/// Whether the speaker is finished, which words are the message, and which of `boxes`
-/// it is for.
-pub async fn read(config: &LlmConfig, said: &str, boxes: &[String]) -> Result<Reading> {
+/// Whether the speaker is finished and what they want: which words are the message and
+/// which box it is for, or what to do. If it `is_step`, it is one part of a request.
+pub async fn read(config: &LlmConfig, said: &str, scene: &Scene, is_step: bool) -> Result<Reading> {
     let boxes: Map<String, Value> = (1..)
-        .zip(boxes)
+        .zip(&scene.boxes)
         .map(|(i, name)| (i.to_string(), name.as_str().into()))
         .collect();
     // The small speech model puts a mark at every pause, whatever was meant.
     let said = said.trim_end_matches(|c: char| c.is_whitespace() || ".?!…,।".contains(c));
-    let input = json!({"said": said, "boxes": boxes});
-    reading_of(&ask(config, READ, &input.to_string()).await?)
+    let mut input = json!({
+        "said": said,
+        "boxes": boxes,
+        "app": scene.app,
+        "window": scene.title,
+        "apps": scene.apps,
+    });
+    if is_step {
+        input["step"] = true.into();
+    }
+    reading_of(&ask_for(config, READ, &input.to_string(), Some(reading_schema())).await?)
+}
+
+/// The form of a `Reading`.
+fn reading_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "what", "state", "leave_out", "box", "text"],
+        "properties": {
+            "kind": {"enum": ["message", "open", "click", "write", "steps", "language"], "type": "string"},
+            "what": {"type": ["string", "null"]},
+            "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
+            "leave_out": {"type": "array", "items": {"type": "string"}},
+            "box": {"type": ["integer", "null"]},
+            "text": {"type": ["string", "null"]},
+        },
+    })
 }
 
 fn reading_of(text: &str) -> Result<Reading> {
@@ -262,7 +329,7 @@ fn accepted_effort<'a>(model: &str, effort: &'a str) -> &'a str {
 const CHOOSE: &str = r#"You decide for a voice app. You get the state, with what the speaker said, and questions. Each question has instructions and criteria: the possible answers by their id, with what they mean. Speech recognition makes mistakes, so go by the meaning.
 Answer only with JSON that has every question's name and the id of the answer that fits best, or null if none does: {"question": "id"}"#;
 
-/// Answers the router's questions as Jev would, but sure of every answer.
+/// Answers multiple-choice questions. It is sure of every answer.
 pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Result<Value> {
     let input = json!({"state": state, "questions": questions});
     let text = ask(config, CHOOSE, &input.to_string()).await?;
@@ -282,9 +349,19 @@ pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Res
 
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
+    ask_for(config, prompt, input, None).await
+}
+
+/// The answer has the form of the JSON schema, if there is one.
+async fn ask_for(
+    config: &LlmConfig,
+    prompt: &str,
+    input: &str,
+    schema: Option<Value>,
+) -> Result<String> {
     let model = settings::model();
     let effort = accepted_effort(model, settings::effort());
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "reasoning_effort": effort,
         // Includes the reasoning.
@@ -294,6 +371,12 @@ async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
             {"role": "user", "content": input},
         ],
     });
+    if let Some(schema) = schema {
+        body["response_format"] = json!({
+            "type": "json_schema",
+            "json_schema": {"name": "answer", "strict": true, "schema": schema},
+        });
+    }
     let mut post = router::private_client(&config.url, config.timeout_ms)
         .context("llm.url")?
         .post(&config.url)
@@ -358,6 +441,8 @@ mod tests {
         assert_eq!(reading.message(said), "fix, fix the bug.");
         let without = |part: &str, said: &str| {
             let reading = Reading {
+                kind: Kind::Message,
+                what: None,
                 state: State::Done,
                 text: None,
                 leave_out: vec![part.into()],

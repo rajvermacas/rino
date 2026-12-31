@@ -143,11 +143,11 @@ pub fn take_cancel() -> bool {
 }
 
 /// Runs the AppKit loop that draws the panel. Never returns.
-pub fn run_app(key_names: [String; 2]) {
+pub fn run_app(key_name: String) {
     let main = MainThreadMarker::new().expect("must be called on the main thread");
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    settings::install(main, key_names);
+    settings::install(main, key_name);
     app.run();
 }
 

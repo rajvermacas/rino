@@ -89,7 +89,7 @@ pub fn possible_targets(
 ) -> Vec<Target> {
     let mut targets = window.map(ax::Focus::targets).unwrap_or_default();
     let alias = alias.and_then(|a| config.aliases.get(a));
-    if alias.is_some() || config.jev.on_this_mac {
+    if alias.is_some() || config.router.on_this_mac {
         targets.extend(ax::scrape().into_iter().filter_map(|mut t| {
             let is_meant = alias.is_none_or(|a| router::alias_matches(a, &t.info));
             let is_listed = window.is_some_and(|w| w.is_in(&t.window)) && t.info.is_editable;
@@ -144,7 +144,7 @@ impl App {
         let hex = Hex::new(config.hex.clone())?;
         let tiny = Tiny::for_config(&config)?;
         // Only the router uses it, and only if the settings ask for it.
-        let judge = if config.jev.on_this_mac {
+        let judge = if config.router.on_this_mac {
             Judge::start(&config::data_dir()?.join("jev-style"))
         } else {
             None
@@ -318,7 +318,7 @@ impl App {
         tracing::info!("{} text boxes to choose from", targets.len());
         let mut candidates: Vec<_> = targets.iter().map(|t| t.info.clone()).collect();
         let apps = window::installed_apps();
-        if !self.config.jev.on_this_mac {
+        if !self.config.router.on_this_mac {
             let names: Vec<_> = apps.iter().map(|a| a.name.clone()).collect();
             candidates.extend(router::app_choices(&names));
         }
@@ -417,7 +417,7 @@ impl App {
         // used. In a window that is new to Rino, the message shows which one it is for.
         let boxes: Vec<_> = targets.iter().map(|t| &t.info).collect();
         let has_choice = boxes.len() > 1 && !boxes.iter().any(|c| c.is_focused);
-        let jev = &self.config.jev;
+        let router = &self.config.router;
         let has_choice = has_choice && !message.ask && message.alias.is_none();
         if decision.is_none() && has_choice {
             let is_last = |t: &&Target| {
@@ -431,13 +431,11 @@ impl App {
                 message: None,
             });
         }
-        if decision.is_none() && has_choice && jev.enabled && !jev.on_this_mac {
-            let chosen = match router::Jev::new(jev) {
-                Ok(jev) => jev.box_for(&message.text, &boxes).await,
-                Err(e) => Err(e),
-            };
+        if decision.is_none() && has_choice && router.enabled && !router.on_this_mac {
+            let chooser = router::Chooser::new(&self.config);
+            let chosen = chooser.box_for(&message.text, &boxes).await;
             decision = chosen.unwrap_or_else(|e| {
-                tracing::warn!("Jev: {e:#}");
+                tracing::warn!("no box chosen: {e:#}");
                 None
             });
         }
@@ -453,8 +451,8 @@ impl App {
         if let (Some(d), Some(t)) = (&decision, chosen) {
             tracing::info!("{} ({:.2}, {})", t.info.display(), d.confidence, d.reason);
         }
-        let by_jev = decision.as_ref().and_then(|d| d.message.clone());
-        let text = exact.map(|e| e.text).or(by_jev).unwrap_or(message.text);
+        let by_router = decision.as_ref().and_then(|d| d.message.clone());
+        let text = exact.map(|e| e.text).or(by_router).unwrap_or(message.text);
         tracing::info!("to type {text:?}");
         let target = match (&decision, chosen) {
             (Some(d), Some(target)) if !message.ask && target.info.is_editable => target,

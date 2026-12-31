@@ -22,7 +22,7 @@ use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSUserDefaul
 use std::{cell::RefCell, sync::OnceLock};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 404.0;
+const HEIGHT: f64 = 298.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -31,15 +31,6 @@ const LANGUAGES: [(&str, Languages); 3] = [
     ("English and Hindi", Languages::Both),
     ("English", Languages::Only(Language::English)),
     ("Hindi", Languages::Only(Language::Hindi)),
-];
-
-/// The versions of Jev on OpenRouter. The first is the default.
-const JEV_MODEL: &str = "JevModel";
-const JEV_MODELS: [(&str, &str); 4] = [
-    ("Jev Latest", "~typesafe/jev-latest"),
-    ("Jev 1.16", "typesafe/jev-1.16"),
-    ("Jev 1.14", "typesafe/jev-1.14"),
-    ("Jev 1.13", "typesafe/jev-1.13"),
 ];
 
 /// The LLMs that read and write for the speaker. The first is the default.
@@ -62,13 +53,13 @@ const EFFORTS: [(&str, &str); 5] = [
     ("High", "high"),
 ];
 
-/// The names of the API keys, once the config is known: for Jev and for the LLM.
-static KEY_NAMES: OnceLock<[String; 2]> = OnceLock::new();
+/// The name of the API key, once the config is known.
+static KEY_NAME: OnceLock<String> = OnceLock::new();
 
 struct Settings {
     window: Retained<NSWindow>,
-    /// Show the saved keys, masked, until others are typed over them.
-    keys: [Retained<NSTextField>; 2],
+    /// Shows the saved key, masked, until another is typed over it.
+    key: Retained<NSTextField>,
     status: Retained<NSTextField>,
     /// Can also be changed by voice.
     language: Retained<NSPopUpButton>,
@@ -109,13 +100,6 @@ define_class!(
         }
 
         // SAFETY: the signature is that of an action method, which only the
-        // Jev menu sends.
-        #[unsafe(method(chooseJev:))]
-        fn choose_jev_action(&self, sender: &NSPopUpButton) {
-            save_choice(sender, JEV_MODEL);
-        }
-
-        // SAFETY: the signature is that of an action method, which only the
         // model menu sends.
         #[unsafe(method(chooseModel:))]
         fn choose_model_action(&self, sender: &NSPopUpButton) {
@@ -132,8 +116,8 @@ define_class!(
 );
 
 /// Adds the menu bar icon. Call once, before the AppKit loop runs.
-pub fn install(main: MainThreadMarker, key_names: [String; 2]) {
-    let _ = KEY_NAMES.set(key_names);
+pub fn install(main: MainThreadMarker, key_name: String) {
+    let _ = KEY_NAME.set(key_name);
     // SAFETY: NSObject's plain initialiser.
     let target: Retained<Actions> = unsafe { msg_send![Actions::alloc(main), init] };
 
@@ -239,11 +223,6 @@ pub fn set_languages(languages: Languages) -> &'static str {
     name
 }
 
-/// OpenRouter's name for the Jev to ask, from any thread.
-pub fn jev_model() -> &'static str {
-    chosen(JEV_MODEL, &JEV_MODELS)
-}
-
 /// OpenCode's name for the LLM that writes, from any thread.
 pub fn model() -> &'static str {
     chosen(MODEL, &MODELS)
@@ -341,14 +320,10 @@ pub fn open() {
 
 fn save() {
     SETTINGS.with_borrow(|settings| {
-        let (Some(settings), Some(names)) = (settings, KEY_NAMES.get()) else {
+        let (Some(settings), Some(name)) = (settings, KEY_NAME.get()) else {
             return;
         };
-        let saved = names
-            .iter()
-            .zip(&settings.keys)
-            .try_for_each(|(name, field)| save_key(name, field.stringValue().to_string().trim()));
-        match saved {
+        match save_key(name, settings.key.stringValue().to_string().trim()) {
             Ok(()) => {
                 settings.show_keys();
                 settings.say("Saved.", &NSColor::secondaryLabelColor());
@@ -400,19 +375,13 @@ impl Settings {
         window.center();
 
         let inner = WIDTH - PAD * 2.0;
-        let keys = [key_field(main, 220.0), key_field(main, 78.0)];
+        let key = key_field(main, 78.0);
         let labels = [
-            heading(main, "Language", 366.0),
+            heading(main, "Language", 260.0),
             small_print(
                 main,
                 "If you only speak one, choosing it avoids mix-ups.",
-                338.0,
-            ),
-            heading(main, "Jev model", 284.0),
-            small_print(
-                main,
-                "Decides what to do and where. Your OpenRouter key:",
-                252.0,
+                232.0,
             ),
             heading(main, "Language model", 178.0),
             heading(main, "Reasoning effort", 142.0),
@@ -426,17 +395,9 @@ impl Settings {
             main,
             &target,
             sel!(chooseLanguage:),
-            361.0,
+            255.0,
             &LANGUAGES,
             languages(),
-        );
-        let jev = choice_menu(
-            main,
-            &target,
-            sel!(chooseJev:),
-            279.0,
-            &JEV_MODELS,
-            jev_model(),
         );
         let model = choice_menu(main, &target, sel!(chooseModel:), 173.0, &MODELS, model());
         let effort = choice_menu(
@@ -471,19 +432,16 @@ impl Settings {
                 content.addSubview(label);
             }
             content.addSubview(&language);
-            content.addSubview(&jev);
             content.addSubview(&model);
             content.addSubview(&effort);
-            for key in &keys {
-                content.addSubview(key);
-            }
+            content.addSubview(&key);
             content.addSubview(&status);
             content.addSubview(&button);
             content.addSubview(&version);
         }
         Self {
             window,
-            keys,
+            key,
             status,
             language,
             _target: target,
@@ -492,13 +450,13 @@ impl Settings {
     }
 
     fn show_keys(&self) {
-        for (name, field) in KEY_NAMES.get().into_iter().flatten().zip(&self.keys) {
+        if let Some(name) = KEY_NAME.get() {
             let text = setup::api_key(name).map_or(String::new(), |key| masked(&key));
-            field.setStringValue(&NSString::from_str(&text));
+            self.key.setStringValue(&NSString::from_str(&text));
         }
         // All selected, so that pasting replaces it.
         // SAFETY: any sender is allowed, and none is given.
-        unsafe { self.keys[0].selectText(None) };
+        unsafe { self.key.selectText(None) };
         self.say("", &NSColor::secondaryLabelColor());
     }
 

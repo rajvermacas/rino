@@ -1,42 +1,19 @@
-# Rino without Jev on OpenRouter
+# One LLM instead of Jev and an LLM
 
-With `through_llm = true` under `[jev]`, the LLM on OpenCode answers Jev's questions too,
-and nothing goes to OpenRouter. It is off by default. Measured on 31 December 2026 with
-`~typesafe/jev-latest`, and Muse Ember 1.1 at minimal effort.
-
-## Each question alone
-
-Three runs of made-up sentences: `cargo test decide_alike -- --ignored --nocapture`.
+Rino used to ask Jev on OpenRouter whether something was a message or a request, next to
+the LLM on OpenCode that reads each message. Now the LLM decides both in one answer.
+Measured on 31 December 2026 with `~typesafe/jev-latest` and Muse Ember 1.1 at minimal
+effort, on made-up sentences.
 
 | | Jev | LLM |
 |---|---|---|
-| The right action, app, box and next step | 48 of 48 | 48 of 48 |
-| Messages that sound like actions | 30 of 30 | 30 of 30 |
+| Actions recognised | 24 of 24 | 60 of 60, with the app, box and next step |
+| Messages recognised | 56 of 56 | 114 of 114 |
 | The right control to click | 29 of 30 | 30 of 30 |
-| The right box without a cursor | 9 of 9 | 9 of 9 |
-| Median time | 0.62 s | 1.64 s |
-| 9 of 10 within | 0.71 s | 2.1 to 2.3 s |
+| Median time for one answer | 0.6 s | 1.4 s, 0 s more for messages, which need it anyway |
 
-## The whole app
+The LLM's rows are from two runs with the final prompt, except for the clicks.
 
-One recording, played once each way. Seconds from the recognised words to the result.
-Both did all four correctly.
-
-| Spoken | With Jev | LLM only |
-|---|---|---|
-| Can you make the button bigger? | 2.4 | 2.6 |
-| Fix the header. Send this to Claude Code. | 2.4 | 3.0 |
-| Click the show history button. | 2.0 | 3.7 |
-| Search for lofi songs in the search box. | 2.6 | 3.7 |
-
-## One request for both
-
-The LLM was also asked, in the request that reads a message anyway, what kind of thing
-was said. This only settles message or action, so an action needs another request for
-its app, box or control. It is not built in.
-
-| 80 sentences | Jev | LLM, two runs |
-|---|---|---|
-| Actions recognised | 24 of 24 | 23 of 24 |
-| Messages recognised | 56 of 56 | 56 of 56 |
-| Median time | 0.66 s | 1.5 to 1.6 s, against 1.45 s without the question |
+Its answer has a fixed form (`response_format` with a JSON schema). All models in the
+settings accept that. In 222 sentences it was neither faster nor more accurate than asking
+for JSON in the prompt, which gave valid JSON each time too, but it rules out bad answers.

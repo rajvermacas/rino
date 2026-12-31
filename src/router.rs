@@ -2,12 +2,9 @@
 //! to act on without asking.
 
 use crate::{
-    config::{Alias, Config, JevConfig},
+    config::{Alias, Config, LlmConfig},
     judge::Judge,
-    macos::settings,
-    phrases, setup,
-    tiny::{Language, Languages},
-    writer,
+    phrases, writer,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -150,16 +147,15 @@ impl Router for Rules<'_> {
     }
 }
 
-/// Tier 2: Jev, a model that answers multiple-choice questions.
-pub struct Jev<'a> {
-    config: &'a JevConfig,
-    http: reqwest::Client,
+/// Tier 2: the LLM, for multiple-choice questions.
+pub struct Chooser<'a> {
+    llm: &'a LlmConfig,
+    min_confidence: f64,
 }
 
-/// Windows offered to Jev, most recent first.
+/// Windows offered to the model, most recent first.
 const MAX_OPTIONS: usize = 40;
 const NONE: &str = "none";
-const OPENROUTER: &str = "https://openrouter.ai/";
 const ALL: &str = "all";
 /// Apps offered besides, which are opened or brought to the front first.
 const APP_ID: &str = "app-";
@@ -186,7 +182,7 @@ pub fn app_choices(apps: &[String]) -> Vec<Candidate> {
 }
 
 impl Candidate {
-    /// How Jev sees it.
+    /// How a model sees it.
     pub fn option(&self) -> String {
         let label: String = self.ax_label_or_placeholder.chars().take(60).collect();
         if self.is_app() {
@@ -236,28 +232,12 @@ pub fn private_client(url: &str, timeout_ms: u64) -> Result<reqwest::Client> {
     Ok(http.build()?)
 }
 
-impl<'a> Jev<'a> {
-    pub fn new(config: &'a JevConfig) -> Result<Self> {
-        let http = private_client(&config.url, config.timeout_ms).context("jev.url")?;
-        Ok(Self { config, http })
-    }
-
-    async fn ask(&self, body: &Value) -> Result<Value> {
-        if let Some(llm) = &self.config.llm {
-            return writer::choose(llm, &body["state"], &body["questions"]).await;
+impl<'a> Chooser<'a> {
+    pub fn new(config: &'a Config) -> Self {
+        Self {
+            llm: &config.llm,
+            min_confidence: config.router.min_confidence,
         }
-        let mut body = body.clone();
-        if self.config.url.starts_with(OPENROUTER) {
-            // Only providers that keep neither the question nor the answer.
-            body["provider"] = json!({"zdr": true});
-        }
-        let mut request = self.http.post(&self.config.url).json(&body);
-        if !self.config.api_key_env.is_empty() {
-            let key = setup::api_key(&self.config.api_key_env)
-                .with_context(|| format!("no {}", self.config.api_key_env))?;
-            request = request.bearer_auth(key);
-        }
-        Ok(request.send().await?.error_for_status()?.json().await?)
     }
 
     fn questions(&self, transcript: &str, candidates: &[Candidate]) -> Value {
@@ -283,7 +263,7 @@ impl<'a> Jev<'a> {
             .collect();
         let all = format!("It is all text: {}", first_chars(transcript, 40));
         starts.insert(ALL.into(), all.into());
-        let mut body = json!({
+        json!({
             "state": {"dictation": transcript},
             "questions": {
                 "target": {
@@ -324,204 +304,11 @@ impl<'a> Jev<'a> {
                     },
                 },
             },
-        });
-        if !self.model().is_empty() {
-            body["model"] = self.model().into();
-        }
-        body
+        })
     }
 }
 
-fn which_app(apps: &[String]) -> Value {
-    let mut names: Map<String, Value> = apps
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (format!("a{i}"), name.as_str().into()))
-        .collect();
-    names.insert(
-        NONE.into(),
-        "None: no app from this list is asked for".into(),
-    );
-    json!({
-        "type": "choice",
-        "instructions": "Which app does the speaker ask to open or go to?",
-        "criteria": names,
-    })
-}
-
-fn app_index(choice: &str) -> Option<usize> {
-    choice.strip_prefix('a')?.parse().ok()
-}
-
-/// What a sentence asks Rino to do, if it isn't a message.
-#[derive(Debug, PartialEq)]
-pub enum Command {
-    /// Open one of the apps.
-    Open(usize),
-    /// Click something in the window in front.
-    Click,
-    /// Put a text into the box with this id.
-    Write(String, After),
-    /// Do several things in a row, or go to a website.
-    Steps,
-    /// Listen for these languages from now on. `None` if they didn't say which.
-    Language(Option<Languages>),
-    /// The speaker only paused, the rest is still to come.
-    Unfinished,
-    Message,
-}
-
-/// What follows once a text is in its box.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum After {
-    Return,
-    /// Click the button that posts or sends it.
-    Send,
-    Nothing,
-}
-
-/// The window that the speaker is in.
-#[derive(Default)]
-pub struct Scene<'a> {
-    pub app: &'a str,
-    pub title: &'a str,
-    pub boxes: Vec<&'a Candidate>,
-}
-
-impl Jev<'_> {
-    /// On OpenRouter it is chosen in the settings.
-    fn model(&self) -> &str {
-        if self.config.url.starts_with(OPENROUTER) {
-            settings::jev_model()
-        } else {
-            &self.config.model
-        }
-    }
-
-    fn body(&self, state: Value, questions: Value) -> Value {
-        let mut body = json!({"state": state, "questions": questions});
-        if !self.model().is_empty() {
-            body["model"] = self.model().into();
-        }
-        body
-    }
-
-    /// What `said` asks for, or `None` if that isn't clear. If it `is_step`, it is one
-    /// complete thing to do.
-    pub async fn command(
-        &self,
-        said: &str,
-        is_step: bool,
-        apps: &[String],
-        scene: &Scene<'_>,
-    ) -> Result<Option<Command>> {
-        let names: Vec<_> = scene
-            .boxes
-            .iter()
-            .map(|c| &c.ax_label_or_placeholder)
-            .collect();
-        let mut questions = json!({
-            "app": which_app(apps),
-            "kind": {
-                "type": "choice",
-                "instructions": "Someone speaks to a voice app while they are in this window. What \
-                                 do they want it to do?",
-                "criteria": {
-                    "open": "To only open, show or go to an app of this computer, however its \
-                             name is spelled, also when the name itself holds a word like 'open' \
-                             or 'code': 'open Safari', 'navigate to Open Code', 'switch back to \
-                             VS Code', 'take me to Notes', 'Brave kholo'.",
-                    "click": "To click one button, link or tab of this window: 'start a new \
-                              document', 'nayi chat kholo', 'go to my orders', 'mute the video', \
-                              'close the panel'.",
-                    "write": "To put only a part of the words, or what they describe, into one of \
-                              the text boxes. The rest says what to do or which box: 'look for a \
-                              blue lamp' in a shop, 'answer that we agree' in a mail, 'the \
-                              postcode is 4021' in a form, 'let him know I called' in a chat \
-                              with a person, 'usse kaho theek hai'.",
-                    "language": "To change which language this voice app, Rino, itself listens \
-                                 for, right now: 'change the Rino language to Hindi', 'switch \
-                                 your language to English', 'Rino ki language English kar do', \
-                                 'ab se Hindi aur English dono suno'. Not the language of a \
-                                 text, a website or another app, and not a wish to build or \
-                                 discuss such a feature.",
-                    "message": "To type all the words exactly as they are. In a chat with an AI \
-                                assistant, a code editor or a terminal nearly everything is \
-                                this, also requests to look up, write, answer or comment on \
-                                something, because the assistant is to do it: 'look for the \
-                                cause of the crash', 'write a letter to my bank', 'review this \
-                                text'. In a chat with a person it is what they say to that \
-                                person: 'are you home?'. Also everything that only talks about \
-                                using an app, as a question, a report or an example: 'if I say \
-                                look for a lamp, it should find lamps', 'I opened Chrome'.",
-                },
-            },
-        });
-        questions["language"] = json!({
-            "type": "choice",
-            "instructions": "If they want to change the language that the voice app listens for: \
-                             to which one? From one to another means the second.",
-            "criteria": {
-                "english": "Only English.",
-                "hindi": "Only Hindi.",
-                "both": "Both English and Hindi, or a mix.",
-                "unclear": "They don't say to which, or it is another language.",
-            },
-        });
-        if !is_step {
-            questions["kind"]["criteria"]["steps"] =
-                "To do two or more different actions one after \
-                another, or to go to a website that isn't open here: 'open Chrome, go to \
-                wikipedia.org and look up tigers', 'go to amazon.in', 'open the Reddit site', \
-                'start a new chat and ask how tides work', 'search for jazz and play the first \
-                one', 'Maps kholo aur cafe dhoondo'. Not a task for an assistant in a chat, editor \
-                or terminal: 'open the file and fix the bug', 'run the tests and commit'."
-                    .into();
-            questions["cut"] = json!({
-                "type": "choice",
-                "instructions": "The speaker made a pause. Are these words complete, or broken off?",
-                "criteria": {
-                    "complete": "Complete: something could be done with it, or it is a whole \
-                                 statement or question.",
-                    "cut": "Broken off in the middle, the most important words are still to come: \
-                            'search for...', 'can you go to...', 'open Safari and...', 'write a \
-                            comment that...'.",
-                },
-            });
-        }
-        if !scene.boxes.is_empty() {
-            let boxes: Map<String, Value> = scene
-                .boxes
-                .iter()
-                .map(|c| (c.id.clone(), c.option().into()))
-                .collect();
-            questions["box"] = json!({
-                "type": "choice",
-                "instructions": "If something is to be written: into which text box?",
-                "criteria": boxes,
-            });
-            questions["after"] = json!({
-                "type": "choice",
-                "instructions": "If something is to be written: what has to happen after it is in \
-                                 the box?",
-                "criteria": {
-                    "return": "Press Return: it is a search, or a chat message to a person.",
-                    "send": "Click a button that posts or sends it: a comment, a reply or a mail.",
-                    "nothing": "Nothing: it is a field of a form, a subject, a note or a \
-                                document, and more may follow.",
-                },
-            });
-        }
-        let state = json!({
-            "app": scene.app,
-            "window_title": scene.title,
-            "text_boxes": names,
-            "speech": said,
-        });
-        let reply = self.ask(&self.body(state, questions)).await?;
-        parse_command(&reply, apps.len(), &scene.boxes)
-    }
-
+impl Chooser<'_> {
     /// What to click in a window of `app` to do what `said` asks. It is an
     /// index of `controls`.
     pub async fn click(&self, said: &str, app: &str, controls: &[String]) -> Result<Option<usize>> {
@@ -543,7 +330,7 @@ impl Jev<'_> {
             "instructions": "Which control of the window would do what the speaker asks?",
             "criteria": names,
         }});
-        let reply = self.ask(&self.body(state, questions)).await?;
+        let reply = writer::choose(self.llm, &state, &questions).await?;
         let control = Choice::deserialize(&reply["answers"]["control"])?;
         tracing::info!("click? {} {:.2}", control.choice, control.confidence);
         let index = control
@@ -572,7 +359,7 @@ impl Jev<'_> {
             .map(|c| (&c.app_name, &c.window_title))
             .unzip();
         let state = json!({"app": window.0, "window_title": window.1, "dictation": text});
-        let reply = self.ask(&self.body(state, questions)).await?;
+        let reply = writer::choose(self.llm, &state, &questions).await?;
         let choice = Choice::deserialize(&reply["answers"]["box"])?;
         tracing::info!(
             "box without a cursor: {} {:.2}",
@@ -589,69 +376,14 @@ impl Jev<'_> {
     }
 }
 
-fn parse_command(reply: &Value, apps: usize, boxes: &[&Candidate]) -> Result<Option<Command>> {
-    let answers = &reply["answers"];
-    let app = Choice::deserialize(&answers["app"])?;
-    let kind = Choice::deserialize(&answers["kind"])?;
-    tracing::info!(
-        "a command? {} {:.2}, app {:.2}, box {}, then {}",
-        kind.choice,
-        kind.confidence,
-        app.confidence,
-        answers["box"]["choice"],
-        answers["after"]["choice"]
-    );
-    if !answers["cut"].is_null() {
-        let cut = Choice::deserialize(&answers["cut"])?;
-        if cut.choice == "cut" && cut.confidence >= 0.6 {
-            tracing::info!("broken off, {:.2}", cut.confidence);
-            return Ok(Some(Command::Unfinished));
-        }
-    }
-    // Rather a message than a guess: that waits for the speaker to send it.
-    if kind.confidence < 0.5 {
-        return Ok(None);
-    }
-    Ok(match kind.choice.as_str() {
-        "open" => app_index(&app.choice)
-            .filter(|&i| i < apps && app.confidence >= 0.5)
-            .map(Command::Open),
-        "click" => Some(Command::Click),
-        "steps" => Some(Command::Steps),
-        "message" => Some(Command::Message),
-        "language" => {
-            let language = Choice::deserialize(&answers["language"])?;
-            let is_clear = language.confidence >= 0.5;
-            Some(Command::Language(match language.choice.as_str() {
-                "english" if is_clear => Some(Languages::Only(Language::English)),
-                "hindi" if is_clear => Some(Languages::Only(Language::Hindi)),
-                "both" if is_clear => Some(Languages::Both),
-                _ => None,
-            }))
-        }
-        "write" if !boxes.is_empty() => {
-            let id = Choice::deserialize(&answers["box"])?.choice;
-            let after = match Choice::deserialize(&answers["after"])?.choice.as_str() {
-                "return" => After::Return,
-                "send" => After::Send,
-                _ => After::Nothing,
-            };
-            boxes
-                .iter()
-                .any(|c| c.id == id)
-                .then_some(Command::Write(id, after))
-        }
-        _ => None,
-    })
-}
-
-impl Router for Jev<'_> {
+impl Router for Chooser<'_> {
     async fn route(&self, transcript: &str, candidates: &[Candidate]) -> Result<Option<Decision>> {
         if candidates.is_empty() {
             return Ok(None);
         }
-        let reply = self.ask(&self.questions(transcript, candidates)).await?;
-        parse_answers(&reply, transcript, candidates, self.config.min_confidence)
+        let asked = self.questions(transcript, candidates);
+        let reply = writer::choose(self.llm, &asked["state"], &asked["questions"]).await?;
+        parse_answers(&reply, transcript, candidates, self.min_confidence)
     }
 }
 
@@ -672,10 +404,10 @@ fn parse_answers(
 ) -> Result<Option<Decision>> {
     let answer = |question: &str| -> Result<Choice> {
         let answer = Choice::deserialize(&reply["answers"][question])
-            .with_context(|| format!("Jev didn't answer {question:?}"))?;
+            .with_context(|| format!("the model didn't answer {question:?}"))?;
         ensure!(
             (0.0..=1.0).contains(&answer.confidence),
-            "Jev sent a confidence outside 0 to 1"
+            "the model sent a confidence outside 0 to 1"
         );
         Ok(answer)
     };
@@ -685,11 +417,11 @@ fn parse_answers(
     }
     ensure!(
         candidates.iter().any(|c| c.id == target.choice),
-        "Jev chose a window that doesn't exist"
+        "the model chose a window that doesn't exist"
     );
     let (instruction, text, kind) = (answer("instruction")?, answer("text")?, answer("kind")?);
     tracing::info!(
-        "Jev: {} {:.2}, instruction {} {:.2}, text {} {:.2}, {} {:.2}",
+        "where? {} {:.2}, instruction {} {:.2}, text {} {:.2}, {} {:.2}",
         target.choice,
         target.confidence,
         instruction.choice,
@@ -724,7 +456,7 @@ fn parse_answers(
     Ok(message.map(|message| Decision {
         target_id: target.choice,
         confidence: target.confidence,
-        reason: "chosen by Jev".into(),
+        reason: "chosen by the model".into(),
         message: Some(message.to_owned()),
     }))
 }
@@ -874,7 +606,7 @@ fn is_address(words: &str, window: &str) -> bool {
 }
 
 /// Runs the tiers in order: the alias the user said, the window they described,
-/// the pinned alias, then the focused input. If Jev fails they may have named a
+/// the pinned alias, then the focused input. If the model fails they may have named a
 /// window nobody understood, so `None` makes the caller ask.
 pub async fn decide(
     config: &Config,
@@ -884,17 +616,14 @@ pub async fn decide(
     transcript: &str,
     candidates: &[Candidate],
 ) -> Result<Option<Decision>> {
-    if spoken.is_none() && config.jev.enabled {
+    if spoken.is_none() && config.router.enabled {
         let answer = match judge {
-            Some(judge) if config.jev.on_this_mac => {
+            Some(judge) if config.router.on_this_mac => {
                 Local(judge).route(transcript, candidates).await
             }
             // Never ask online instead.
-            None if config.jev.on_this_mac => Ok(None),
-            _ => match Jev::new(&config.jev) {
-                Ok(jev) => jev.route(transcript, candidates).await,
-                Err(e) => Err(e),
-            },
+            None if config.router.on_this_mac => Ok(None),
+            _ => Chooser::new(config).route(transcript, candidates).await,
         };
         match answer {
             Ok(None) => {}
@@ -905,7 +634,7 @@ pub async fn decide(
             Ok(Some(d)) => return Ok(Some(prefer_current(config, d, candidates))),
             Err(e) => {
                 // Then it goes where the speaker is.
-                tracing::warn!("Jev failed: {e:#}");
+                tracing::warn!("the model failed: {e:#}");
             }
         }
     }
@@ -914,7 +643,7 @@ pub async fn decide(
 }
 
 fn is_guessed_app(config: &Config, decision: &Decision, candidates: &[Candidate]) -> bool {
-    decision.confidence < config.jev.min_confidence
+    decision.confidence < config.router.min_confidence
         && candidates
             .iter()
             .any(|c| c.id == decision.target_id && c.is_app())
@@ -927,7 +656,7 @@ fn prefer_current(config: &Config, decision: Decision, candidates: &[Candidate])
     let current = candidates.iter().find(|c| c.is_focused);
     match (chosen, current) {
         (Some(chosen), Some(current))
-            if decision.confidence < config.jev.min_confidence
+            if decision.confidence < config.router.min_confidence
                 && !chosen.id.starts_with(BOX_ID)
                 && chosen.app_name == current.app_name =>
         {
@@ -944,7 +673,7 @@ fn prefer_current(config: &Config, decision: Decision, candidates: &[Candidate])
 
 /// Tier 3: whether to go ahead after a preview, rather than hold and ask.
 pub fn is_sure(config: &Config, decision: &Decision, candidate: &Candidate) -> bool {
-    candidate.is_editable && decision.confidence >= config.jev.min_confidence
+    candidate.is_editable && decision.confidence >= config.router.min_confidence
 }
 
 #[cfg(test)]
@@ -952,13 +681,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn without_jev_it_goes_where_the_speaker_is() {
+    async fn without_an_answer_it_goes_where_the_speaker_is() {
         let mut config = Config::parse(include_str!("../config.example.toml")).unwrap();
-        // Nothing listens there, so Jev fails.
-        config.jev.url = "http://127.0.0.1:9/".into();
-        config.jev.api_key_env = String::new();
-        config.jev.on_this_mac = false;
-        config.jev.enabled = true;
+        // Nothing listens there, so asking fails.
+        config.llm.url = "http://127.0.0.1:9/".into();
+        config.llm.api_key_env = String::new();
+        config.router.on_this_mac = false;
+        config.router.enabled = true;
         let mut only = candidate("box-0", "com.a", "A");
         (only.is_focused, only.is_editable) = (false, true);
         let decision = decide(&config, None, None, None, "Fix it.", &[only.clone()]).await;
@@ -997,7 +726,7 @@ mod tests {
 
     async fn pick(config: &str, alias: Option<&str>, all: &[Candidate]) -> Option<(String, bool)> {
         let mut config = Config::parse(config).unwrap();
-        config.jev.enabled = config.jev.url.contains(":1/");
+        config.router.enabled = false;
         let d = decide(&config, None, alias, None, "hi", all)
             .await
             .unwrap()?;
@@ -1062,16 +791,14 @@ mod tests {
     }
 
     #[test]
-    fn jev_url_must_be_private() {
+    fn the_url_must_be_private() {
         for (url, ok) in [
             ("https://example.com/v1", true),
             ("http://localhost:1/v1", true),
             ("http://example.com/v1", false),
             ("http://127.0.0.1.example.com/v1", false),
         ] {
-            let mut config = Config::parse("").unwrap().jev;
-            config.url = url.into();
-            assert_eq!(Jev::new(&config).is_ok(), ok, "{url}");
+            assert_eq!(private_client(url, 1000).is_ok(), ok, "{url}");
         }
     }
 
@@ -1087,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn jev_answers_become_decisions() {
+    fn answers_become_decisions() {
         let text = "Put this in Slack, hello team";
         let all = windows();
         let parse = |reply: &Value| parse_answers(reply, text, &all, 0.55).unwrap();
@@ -1149,7 +876,7 @@ mod tests {
     #[tokio::test]
     async fn on_this_mac_never_asks_online() {
         let config = Config::parse(
-            "[jev]\nenabled = true\non_this_mac = true\nurl = \"http://127.0.0.1:9/x\"",
+            "[router]\nenabled = true\non_this_mac = true\n[llm]\nurl = \"http://127.0.0.1:9/x\"",
         )
         .unwrap();
         let mut all = windows();
@@ -1188,50 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_needs_a_clear_kind_and_a_known_place() {
-        let one = candidate("box-0", "b", "Shop");
-        let parse = |kind: &str, sure: f64, id: &str, boxes: &[&Candidate]| {
-            let reply = json!({"answers": {
-                "app": {"choice": "a1", "confidence": 0.9},
-                "kind": {"choice": kind, "confidence": sure},
-                "box": {"choice": id, "confidence": 0.9},
-                "after": {"choice": "return", "confidence": 0.9},
-            }});
-            parse_command(&reply, 2, boxes).unwrap()
-        };
-        let write = Command::Write("box-0".into(), After::Return);
-        assert_eq!(parse("write", 0.9, "box-0", &[&one]), Some(write));
-        assert_eq!(parse("write", 0.4, "box-0", &[&one]), None);
-        assert_eq!(parse("write", 0.9, "box-7", &[&one]), None);
-        assert_eq!(parse("write", 0.9, "box-0", &[]), None);
-        assert_eq!(parse("open", 0.9, "", &[]), Some(Command::Open(1)));
-        assert_eq!(parse("click", 0.9, "", &[]), Some(Command::Click));
-        assert_eq!(parse("message", 0.9, "", &[]), Some(Command::Message));
-        assert_eq!(parse("message", 0.4, "", &[]), None);
-        assert_eq!(parse("steps", 0.9, "", &[]), Some(Command::Steps));
-        let to = |language: &str| {
-            let reply = json!({"answers": {
-                "app": {"choice": "none", "confidence": 0.9},
-                "kind": {"choice": "language", "confidence": 0.9},
-                "language": {"choice": language, "confidence": 0.9},
-            }});
-            parse_command(&reply, 2, &[]).unwrap()
-        };
-        let hindi = Languages::Only(Language::Hindi);
-        assert_eq!(to("hindi"), Some(Command::Language(Some(hindi))));
-        assert_eq!(to("both"), Some(Command::Language(Some(Languages::Both))));
-        assert_eq!(to("unclear"), Some(Command::Language(None)));
-        let cut = json!({"answers": {
-            "app": {"choice": "none", "confidence": 0.9},
-            "kind": {"choice": "write", "confidence": 0.9},
-            "cut": {"choice": "cut", "confidence": 0.9},
-        }});
-        let unfinished = parse_command(&cut, 2, &[]).unwrap();
-        assert_eq!(unfinished, Some(Command::Unfinished));
-    }
-
-    #[test]
-    fn jev_sees_boxes_of_this_window_and_apps() {
+    fn the_model_sees_boxes_of_this_window_and_apps() {
         let mut search = candidate("box-0", "b", "Shop");
         search.ax_label_or_placeholder = "Search products".into();
         let expected = "The text box “Search products” in the current window";
@@ -1242,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_jev_answers_are_refused() {
+    fn bad_answers_are_refused() {
         let all = windows();
         for bad in [
             answers(("nope", 0.9), ("p0", 0.9), ("all", 0.9), "type"),
@@ -1273,178 +957,5 @@ mod tests {
                 "window_title"
             ]
         );
-    }
-
-    /// Made-up sentences, to compare Jev with an LLM: what was said, and what it asks.
-    #[tokio::test]
-    #[ignore = "needs both API keys, and costs a little"]
-    async fn jev_and_the_llm_decide_alike() {
-        let named = |id: &str, name: &str, is_focused: bool| Candidate {
-            ax_label_or_placeholder: name.into(),
-            is_focused,
-            ..candidate(id, "com.example", "A window")
-        };
-        let code = [
-            named("box-0", "Terminal 3, Claude Code", true),
-            named("box-1", "Chat with Copilot", false),
-        ];
-        let video = [
-            named("box-0", "Search", false),
-            named("box-1", "Add a comment...", false),
-        ];
-        let apps = ["Safari", "Notes", "OpenCode", "Mail", "Music", "Slack"].map(String::from);
-        let commands = [
-            ("Open Safari.", "Open(0)"),
-            ("Notes khol do.", "Open(1)"),
-            ("Switch to Slack.", "Open(5)"),
-            ("Can you open the music app?", "Open(4)"),
-            ("Play the first video.", "Click"),
-            ("Press the subscribe button.", "Click"),
-            ("Pehla video chala do.", "Click"),
-            ("Go to the next page.", "Click"),
-            ("Search for lofi songs.", "Write(\"box-0\", Return)"),
-            ("Bollywood gaane search karo.", "Write(\"box-0\", Return)"),
-            (
-                "Write a nice comment on this video.",
-                "Write(\"box-1\", Send)",
-            ),
-            (
-                "Comment that this was very helpful.",
-                "Write(\"box-1\", Send)",
-            ),
-            ("Open YouTube, search for jazz and play one.", "Steps"),
-            ("Go to wikipedia and look up tigers.", "Steps"),
-            (
-                "Change the Rino language to Hindi.",
-                "Language(Some(Only(Hindi)))",
-            ),
-            (
-                "Rino ki language English kar do.",
-                "Language(Some(Only(English)))",
-            ),
-        ];
-        let messages = [
-            "Open a new branch and push the changes.",
-            "Search the code for unused functions.",
-            "Click handling is broken on the login page, fix it.",
-            "Write a comment above that function.",
-            "Go to the settings file and change the timeout.",
-            "Why does it open Safari when I say open YouTube?",
-            "Add a feature to change the language by voice.",
-            "Switch to the main branch.",
-            "Is line ko delete kar do.",
-            "The play button doesn't work.",
-        ];
-        let controls = [
-            "button Back",
-            "button Search",
-            "link Home",
-            "link Shorts",
-            "button Sign in",
-            "link Lofi beats to study to, 3 hours",
-            "link Jazz for rainy days, 1 hour",
-            "link Piano covers, 40 minutes",
-            "button Subscribe",
-            "button Like this video",
-            "button Dislike this video",
-            "button Share",
-            "button Save to playlist",
-            "button Settings",
-            "button Full screen",
-            "button Mute",
-            "link Next",
-            "link Previous",
-            "button Clear",
-            "button Comment",
-        ]
-        .map(String::from);
-        let clicks = [
-            ("Play the first video.", 5),
-            ("Play the jazz one.", 6),
-            ("Pehla video chala do.", 5),
-            ("Subscribe to this channel.", 8),
-            ("Like this.", 9),
-            ("Make it full screen.", 14),
-            ("Go to the next page.", 16),
-            ("Go back.", 0),
-            ("Post the comment.", 19),
-            ("Awaaz band karo.", 15),
-        ];
-        let boxes = [
-            ("Why does the build fail after the last commit?", "box-0"),
-            ("Fix the header and push it.", "box-0"),
-            ("Ye test kyun fail ho raha hai?", "box-0"),
-        ];
-        let desk = [
-            named("box-0", "Terminal 3, Claude Code", false),
-            named("box-1", "Search files by name", false),
-            named("box-2", "Commit message", false),
-        ];
-        let jev = Config::parse("").unwrap().jev;
-        let llm = Config::parse("[jev]\nthrough_llm = true").unwrap().jev;
-        for (name, config) in [("Jev", jev), ("LLM", llm)] {
-            let jev = Jev::new(&config).unwrap();
-            let mut times: Vec<u128> = Vec::new();
-            let (mut done, mut typed, mut clicked, mut placed) = (0, 0, 0, 0);
-            for (said, wanted) in commands {
-                let scene = Scene {
-                    app: "Safari",
-                    title: "Lofi mix",
-                    boxes: video.iter().collect(),
-                };
-                let start = std::time::Instant::now();
-                let got = jev.command(said, false, &apps, &scene).await;
-                times.push(start.elapsed().as_millis());
-                let got = got.map_or_else(
-                    |e| format!("{e:#}"),
-                    |c| c.map_or("None".into(), |c| format!("{c:?}")),
-                );
-                done += usize::from(got == wanted);
-                if got != wanted {
-                    println!("{name}: {said} -> {got}, not {wanted}");
-                }
-            }
-            for said in messages {
-                let scene = Scene {
-                    app: "Visual Studio Code",
-                    title: "rino",
-                    boxes: code.iter().collect(),
-                };
-                let start = std::time::Instant::now();
-                let got = jev.command(said, false, &apps, &scene).await;
-                times.push(start.elapsed().as_millis());
-                let is_message = matches!(got, Ok(None | Some(Command::Message)));
-                typed += usize::from(is_message);
-                if !is_message {
-                    println!("{name}: {said} -> {got:?}, not a message");
-                }
-            }
-            for (said, wanted) in clicks {
-                let start = std::time::Instant::now();
-                let got = jev.click(said, "Safari", &controls).await;
-                times.push(start.elapsed().as_millis());
-                let is_right = matches!(got, Ok(Some(i)) if i == wanted);
-                clicked += usize::from(is_right);
-                if !is_right {
-                    println!("{name}: click {said} -> {got:?}, not {wanted}");
-                }
-            }
-            for (said, wanted) in boxes {
-                let start = std::time::Instant::now();
-                let got = jev.box_for(said, &desk.iter().collect::<Vec<_>>()).await;
-                times.push(start.elapsed().as_millis());
-                placed += usize::from(matches!(&got, Ok(Some(d)) if d.target_id == wanted));
-            }
-            times.sort_unstable();
-            println!(
-                "{name}: actions {done}/{}, messages {typed}/{}, clicks {clicked}/{}, boxes {placed}/{}, median {} ms, 9 of 10 within {} ms",
-                commands.len(),
-                messages.len(),
-                clicks.len(),
-                boxes.len(),
-                times[times.len() / 2],
-                times[times.len() * 9 / 10],
-            );
-        }
     }
 }

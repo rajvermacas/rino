@@ -34,7 +34,7 @@ pub struct Config {
     pub vad: VadConfig,
     pub aliases: BTreeMap<String, Alias>,
     apps: BTreeMap<String, AppDelays>,
-    pub jev: JevConfig,
+    pub router: RouterConfig,
     pub llm: LlmConfig,
 }
 
@@ -78,33 +78,14 @@ pub struct LlmConfig {
     pub timeout_ms: u64,
 }
 
+/// How it is decided where a message goes and whether it is a request.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JevConfig {
+pub struct RouterConfig {
     pub enabled: bool,
-    /// Ask the model of judge.rs rather than the server at `url`.
+    /// Only pick the window, with the model of judge.rs, and ask no LLM.
     pub on_this_mac: bool,
-    pub url: String,
-    pub model: String,
-    pub api_key_env: String,
-    pub timeout_ms: u64,
     pub min_confidence: f64,
-    /// An experiment: ask the LLM the same questions, and OpenRouter nothing.
-    pub through_llm: bool,
-    /// That LLM, if so.
-    #[serde(skip)]
-    pub llm: Option<LlmConfig>,
-}
-
-impl JevConfig {
-    /// Uses the jev-style server that `scripts/start.sh --local` runs.
-    pub fn use_local(&mut self) {
-        self.enabled = true;
-        self.on_this_mac = false;
-        self.url = "http://127.0.0.1:8765/v1/systemone".into();
-        self.model.clear();
-        self.api_key_env.clear();
-    }
 }
 
 /// Where the config and the pin live.
@@ -146,8 +127,7 @@ impl Config {
     pub fn parse(user: &str) -> Result<Self> {
         let mut merged: toml::Table = toml::from_str(DEFAULTS)?;
         merge(&mut merged, toml::from_str(user)?);
-        let mut config: Self = merged.try_into()?;
-        config.jev.llm = config.jev.through_llm.then(|| config.llm.clone());
+        let config: Self = merged.try_into()?;
         config.validate()?;
         Ok(config)
     }
@@ -216,7 +196,7 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.stop_phrase, "yeah done");
         assert_eq!(c.hex.wake_model, "parakeet_unified_en");
-        assert!(c.jev.enabled);
+        assert!(c.router.enabled);
     }
 
     #[test]

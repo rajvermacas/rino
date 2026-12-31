@@ -116,33 +116,21 @@ submit_delay_ms = 200
 restore_clipboard_delay_ms = 600
 submit_delay_ms = 250
 
-# Jev, a small decision model, works out where you want the text from what you
-# say: "in OpenCode, fix the login bug" or "in the search box, shoes". Those
-# routing words are removed before pasting. OpenRouter receives each dictation
-# plus the names of your apps and of the text boxes in the current window. `rino --local` uses
-# the jev-style model on this Mac instead of the url, model and api_key_env here.
-[jev]
+# Works out where you want the text from what you say, "in OpenCode, fix the login bug",
+# and whether it is a message or something to do, "open Safari". The LLM below does that.
+[router]
 enabled = true
-# With true, the small Jev-style model on this Mac picks the window, and nothing you
-# dictate is sent away. It is faster, but sometimes picks a window you only mentioned.
+# With true, the small Jev-style model on this Mac picks the window instead, and nothing
+# you dictate is sent away. Then Rino carries out no requests, and you end each message
+# with the stop phrase.
 on_this_mac = false
-# Any server with Jev's format. Must be https, or http on this Mac.
-url = "https://openrouter.ai/api/v1/decisions"
-# For another url. On OpenRouter, the settings window has the choice of Jev model.
-model = ""
-# Name of the environment variable holding the API key; empty for none.
-api_key_env = "OPENROUTER_KEY"
-timeout_ms = 4000
 # Below this, Rino shows numbered choices instead of sending.
 min_confidence = 0.55
-# An experiment: the LLM on OpenCode answers these questions too, and nothing goes to
-# OpenRouter.
-through_llm = false
 
-# Writes the text when you ask for something in a text box, such as "comment great
-# video" or "search for shoes". It gets that one request, the app, the window title
-# and the name of the box. Jev above decides whether it is needed. The model is
-# chosen in the settings window.
+# The LLM reads what you say at each pause: whether you are finished, what it asks for, and
+# which words are the message. It also writes texts for boxes. It gets your words, and the
+# names of the app, the window, its text boxes and your apps. For a click it gets the names
+# of the buttons and links. The model is chosen in the settings window.
 [llm]
 url = "https://opencode.ai/inference/go/v1/chat/completions"
 api_key_env = "OPENCODE_API_KEY"

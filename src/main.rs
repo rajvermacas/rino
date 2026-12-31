@@ -31,9 +31,6 @@ struct Cli {
     /// Config file [default: ~/Library/Application Support/rino/config.toml]
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-    /// Use the Jev model on this Mac instead of OpenRouter
-    #[arg(long, global = true)]
-    local: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -88,20 +85,17 @@ fn main() -> Result<()> {
         .with_ansi(!setup::is_app())
         .init();
     let cli = Cli::parse();
-    let mut config = Config::load(cli.config)?;
-    if cli.local {
-        config.jev.use_local();
-    }
+    let config = Config::load(cli.config)?;
     let command = cli.command.unwrap_or(Command::Run);
     if matches!(command, Command::Run | Command::Route { .. })
-        && config.jev.enabled
-        && !config.jev.on_this_mac
+        && config.router.enabled
+        && !config.router.on_this_mac
         && !setup::is_app()
     {
-        let key = &config.jev.api_key_env;
+        let key = &config.llm.api_key_env;
         ensure!(
             key.is_empty() || setup::api_key(key).is_some(),
-            "Jev needs ${key}; use scripts/start.sh, which reads ../.env, or pass --local"
+            "Rino needs ${key}; use scripts/start.sh, which reads ../.env"
         );
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -112,10 +106,7 @@ fn main() -> Result<()> {
             if !setup::is_app() {
                 require_accessibility()?;
             }
-            let key_names = [
-                config.jev.api_key_env.clone(),
-                config.llm.api_key_env.clone(),
-            ];
+            let key_name = config.llm.api_key_env.clone();
             // AppKit needs the main thread, so the loop gets its own.
             std::thread::spawn(move || {
                 let run = || {
@@ -135,7 +126,7 @@ fn main() -> Result<()> {
                 }
                 std::process::exit(i32::from(result.is_err()));
             });
-            hud::run_app(key_names);
+            hud::run_app(key_name);
             Ok(())
         }
         Command::ProbeHex { live } => runtime.block_on(async {
@@ -182,12 +173,12 @@ fn main() -> Result<()> {
             let named = alias.as_deref().or(pinned.as_deref());
             let handles = run::possible_targets(&config, ax::focus().as_ref(), named);
             let mut targets: Vec<_> = handles.iter().map(|t| t.info.clone()).collect();
-            if !config.jev.on_this_mac {
+            if !config.router.on_this_mac {
                 let apps = macos::window::installed_apps();
                 let names: Vec<_> = apps.into_iter().map(|a| a.name).collect();
                 targets.extend(router::app_choices(&names));
             }
-            let judge = if config.jev.on_this_mac {
+            let judge = if config.router.on_this_mac {
                 let judge = judge::Judge::start(&config::data_dir()?.join("jev-style"));
                 // It takes a moment to load.
                 std::thread::sleep(std::time::Duration::from_secs(3));

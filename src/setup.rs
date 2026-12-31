@@ -110,9 +110,9 @@ pub fn prepare(config: &Config) {
             thread::sleep(Duration::from_secs(1));
         }
     }
-    let names = [&config.jev.api_key_env, &config.llm.api_key_env];
-    let is_missing = |name: &&String| !name.is_empty() && api_key(name).is_none();
-    if config.jev.enabled && names.iter().any(is_missing) {
+    let name = &config.llm.api_key_env;
+    let is_missing = !name.is_empty() && api_key(name).is_none();
+    if config.router.enabled && is_missing {
         settings::open();
     }
 }
