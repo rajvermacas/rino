@@ -796,7 +796,7 @@ impl<'a> Listener<'a> {
                         if is_ready {
                             check = start_check(rest, started_in.as_ref(), Instant::now(), false);
                         }
-                        show(waiting.clone(), false, draft.text(""));
+                        show(BY_REMARK.into(), false, draft.text(""));
                     }
                     continue;
                 }

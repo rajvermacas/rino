@@ -24,8 +24,8 @@ common ones.
 
 Say "open Safari" or "navigate to Notes" on its own, and Rino opens that app and puts
 the cursor in a text box if it finds one. "In OpenCode, research electric cars" opens
-the app if needed and types only the message. Only the start of a message can be such a
-command.
+the app if needed and types only the message. If you had begun a
+message before such a command, Rino keeps it until you go on or say "send it now".
 
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
@@ -35,7 +35,7 @@ English letters: "ise theek kar do". To change what it listens for, say "change 
 language to Hindi" or "Rino ki language English kar do", or use the settings. By voice,
 this needs the LLM.
 
-Say just "hello", and a chime tells you that Rino is on and hears you.
+Say just "hello", and a chime tells you that Rino is on and hears you. This needs the LLM too.
 
 What you say stays in the panel, however long you pause, until you send or clear it.
 Only the newest 30 minutes of speech are kept. To start with "Hey Rino"
@@ -44,7 +44,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | Say | Effect |
 |---|---|
 | "Write it in my Claude Code session in VS Code, fix the login bug" | the LLM picks the window and removes the instruction |
-| no destination | goes to the input you were in when you started speaking |
+| no destination | goes to the input you were in when you started speaking, or after a command, to the one in front |
 | "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias |
 | "... cancel prompt, yeah done" | throws the dictation away |
 | nothing, with the display off or the Mac locked | Rino stops listening until you are back |
