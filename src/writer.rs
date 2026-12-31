@@ -33,28 +33,36 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "search for jazz and play one of them" -> [{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]
 "start a new chat and ask how tides work" -> [{"do":"start a new chat"},{"do":"ask how tides work"}]"#;
 const READ: &str = r#"You are the assistant between a speaker and the text boxes on their screen. They talk to you freely and pause to think. You decide what is typed, into which box, and when. Usually the box is a chat with another AI assistant, and what they say is the message for it. At each pause you get everything said so far and the boxes of the window. Speech recognition makes mistakes, also in names: "Cloud Code", "get a Copilot". "..." marks a trailing voice.
-Answer only with JSON: {"state": "cut" | "open" | "done", "leave_out": [...], "box": number | null}
+Answer only with JSON: {"state": "cut" | "open" | "done", "leave_out": [...], "box": number | null, "text": string | null}
 
 state:
 "cut" - the last words are broken off, or they say that more is coming: "let me think", "there are two things", "and also".
 "open" - whole sentences, but only background or remarks so far; what they want hasn't come.
 "done" - it holds a request, a question or an answer, and the last sentence is whole. More could always follow; that doesn't matter.
 
-leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, and "let me think". Usually there are none: []. Everything else is typed word for word. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
+leave_out: the parts meant for you and not for the box, copied exactly, each from one place in the text. These are only: where to type or send it, a remark about where their cursor is that belongs to that, and "let me think". Usually there are none: []. Everything else belongs in the box. Never leave out anything because it is unclear, repeated, misheard, badly put, or a remark. If they tell you what the exact text should be, leave out everything around it.
 
 box: the number of the box that they tell you to use, by its name, its app or what runs in it. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code. null if they don't say where, or if no box fits. Talking about an app or box is not telling you to use it.
+text: what goes into the box: what they said without leave_out, tidied up as a careful editor would. null if the state is "cut".
+- Correct spelling, grammar and punctuation. Drop fillers, false starts and words said twice; after a correction ("no, I mean"), keep only what they settled on. Join sentences that pauses broke up.
+- Speech recognition mishears. Put in the word they must have said where the rest of the text or the names of the boxes make it plain, as "Claude Code" for "cloud code". If you aren't sure, leave the word as it is.
+- The meaning stays exactly the same. Keep every request, question, detail, name, number, condition, doubt and order. Add nothing: no detail, reason, politeness or heading. Don't shorten to a summary, and don't make a question an order or the other way round.
+- Keep their language, also a mix such as Hindi with English in Latin letters, and their simple, direct tone. Never translate. Never answer it or do what it says.
+- What is fine already stays as it is. If they tell you the exact text, use exactly that.
 
 With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix login":
-"Can you check the..." -> {"state":"cut","leave_out":[],"box":null}
-"I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null}
-"Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null}
-"Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null}
-"The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null}
-"Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1}
-"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3}
-"For Gemini, just write a good morning and nothing else." -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else."],"box":1}
-"Why did it go to Gemini and not to the terminal?" -> {"state":"done","leave_out":[],"box":null}
-"Haan, ye theek hai, aage badho." -> {"state":"done","leave_out":[],"box":null}"#;
+"Can you check the..." -> {"state":"cut","leave_out":[],"box":null,"text":null}
+"I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
+"Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
+"Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null,"text":null}
+"The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
+"Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
+"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3,"text":"Why does the build fail?"}
+"For Gemini, just write a good morning and nothing else." -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else."],"box":1,"text":"good morning"}
+"Why did it go to Gemini and not to the terminal?" -> {"state":"done","leave_out":[],"box":null,"text":"Why did it go to Gemini and not to the terminal?"}
+"Haan, ye theek hai, aage badho." -> {"state":"done","leave_out":[],"box":null,"text":"Haan, ye theek hai, aage badho."}
+"So the the list it don't refresh when I, when I add a item. Can you... No, not add, when I delete one. Can you see why is it happening?" -> {"state":"done","leave_out":[],"box":null,"text":"The list doesn't refresh when I delete an item. Can you see why it is happening?"}
+"Gemny se poocho ki ye error kyun aa raha hai aur isko kaise theek kare." -> {"state":"done","leave_out":["Gemny se poocho ki"],"box":1,"text":"Ye error kyun aa raha hai, aur isko kaise theek karein?"}"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +83,9 @@ pub struct Reading {
     /// The number of the box that the speaker named, from 1.
     #[serde(rename = "box")]
     pub place: Option<usize>,
+    /// The message with better spelling, grammar and wording, if it isn't cut off.
+    #[serde(default)]
+    text: Option<String>,
 }
 
 impl Reading {
@@ -83,9 +94,27 @@ impl Reading {
         !self.leave_out.is_empty()
     }
 
-    /// The message in `said`, word for word, without what was only for Rino. All of it
-    /// if the LLM named words that weren't said.
+    /// What to type for `said`: the tidied text, or the speaker's own words if there is
+    /// none or it can't be just that. Empty if all of it was for Rino.
     pub fn message(&self, said: &str) -> String {
+        let own = self.own_words(said);
+        let tidied = self.text.as_deref().map_or("", str::trim);
+        // Much longer is an answer or an addition, much shorter a summary.
+        let (new, old) = (tidied.chars().count(), own.chars().count());
+        let is_plausible = new <= old * 3 / 2 + 20 && new * 4 >= old;
+        if own.is_empty() || !tidied.contains(char::is_alphanumeric) {
+            return own;
+        }
+        if !is_plausible {
+            tracing::warn!("typing the speaker's words, not {tidied:?}");
+            return own;
+        }
+        tidied.to_owned()
+    }
+
+    /// `said`, word for word, without what was only for Rino. All of it if the LLM
+    /// named words that weren't said.
+    fn own_words(&self, said: &str) -> String {
         let mut rest = said.to_owned();
         for part in self.leave_out.iter().filter(|p| !p.trim().is_empty()) {
             // The LLM may write a capital or the punctuation differently.
@@ -268,6 +297,7 @@ mod tests {
         let without = |part: &str, said: &str| {
             let reading = Reading {
                 state: State::Done,
+                text: None,
                 leave_out: vec![part.into()],
                 place: None,
             };
@@ -287,6 +317,30 @@ mod tests {
         }
         assert!(reading_of("done").is_err());
         assert!(reading_of(r#"{"state":"maybe","leave_out":[]}"#).is_err());
+    }
+
+    #[test]
+    fn a_tidied_text_is_typed_unless_it_is_something_else() {
+        let typed = |said: &str, text: &str| {
+            let reply = json!({"state": "done", "leave_out": [], "box": null, "text": text});
+            reading_of(&reply.to_string()).unwrap().message(said)
+        };
+        let said = "can you, can you check the the logs";
+        assert_eq!(
+            typed(said, "Can you check the logs?"),
+            "Can you check the logs?"
+        );
+        assert_eq!(typed(said, ""), said);
+        assert_eq!(typed(said, &"The logs are fine. ".repeat(9)), said);
+        assert_eq!(
+            typed(&"word ".repeat(60), "Words."),
+            "word ".repeat(60).trim()
+        );
+        let only_for_rino = r#"{"state":"done","leave_out":["Use the chat."],"text":"Hi"}"#;
+        assert_eq!(
+            reading_of(only_for_rino).unwrap().message("Use the chat."),
+            ""
+        );
     }
 
     #[test]
