@@ -89,6 +89,11 @@ pub struct JevConfig {
     pub api_key_env: String,
     pub timeout_ms: u64,
     pub min_confidence: f64,
+    /// An experiment: ask the LLM the same questions, and OpenRouter nothing.
+    pub through_llm: bool,
+    /// That LLM, if so.
+    #[serde(skip)]
+    pub llm: Option<LlmConfig>,
 }
 
 impl JevConfig {
@@ -141,7 +146,8 @@ impl Config {
     pub fn parse(user: &str) -> Result<Self> {
         let mut merged: toml::Table = toml::from_str(DEFAULTS)?;
         merge(&mut merged, toml::from_str(user)?);
-        let config: Self = merged.try_into()?;
+        let mut config: Self = merged.try_into()?;
+        config.jev.llm = config.jev.through_llm.then(|| config.llm.clone());
         config.validate()?;
         Ok(config)
     }

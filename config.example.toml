@@ -135,6 +135,9 @@ api_key_env = "OPENROUTER_KEY"
 timeout_ms = 4000
 # Below this, Rino shows numbered choices instead of sending.
 min_confidence = 0.55
+# An experiment: the LLM on OpenCode answers these questions too, and nothing goes to
+# OpenRouter.
+through_llm = false
 
 # Writes the text when you ask for something in a text box, such as "comment great
 # video" or "search for shoes". It gets that one request, the app, the window title

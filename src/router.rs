@@ -7,6 +7,7 @@ use crate::{
     macos::settings,
     phrases, setup,
     tiny::{Language, Languages},
+    writer,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -242,6 +243,9 @@ impl<'a> Jev<'a> {
     }
 
     async fn ask(&self, body: &Value) -> Result<Value> {
+        if let Some(llm) = &self.config.llm {
+            return writer::choose(llm, &body["state"], &body["questions"]).await;
+        }
         let mut body = body.clone();
         if self.config.url.starts_with(OPENROUTER) {
             // Only providers that keep neither the question nor the answer.
@@ -1269,5 +1273,178 @@ mod tests {
                 "window_title"
             ]
         );
+    }
+
+    /// Made-up sentences, to compare Jev with an LLM: what was said, and what it asks.
+    #[tokio::test]
+    #[ignore = "needs both API keys, and costs a little"]
+    async fn jev_and_the_llm_decide_alike() {
+        let named = |id: &str, name: &str, is_focused: bool| Candidate {
+            ax_label_or_placeholder: name.into(),
+            is_focused,
+            ..candidate(id, "com.example", "A window")
+        };
+        let code = [
+            named("box-0", "Terminal 3, Claude Code", true),
+            named("box-1", "Chat with Copilot", false),
+        ];
+        let video = [
+            named("box-0", "Search", false),
+            named("box-1", "Add a comment...", false),
+        ];
+        let apps = ["Safari", "Notes", "OpenCode", "Mail", "Music", "Slack"].map(String::from);
+        let commands = [
+            ("Open Safari.", "Open(0)"),
+            ("Notes khol do.", "Open(1)"),
+            ("Switch to Slack.", "Open(5)"),
+            ("Can you open the music app?", "Open(4)"),
+            ("Play the first video.", "Click"),
+            ("Press the subscribe button.", "Click"),
+            ("Pehla video chala do.", "Click"),
+            ("Go to the next page.", "Click"),
+            ("Search for lofi songs.", "Write(\"box-0\", Return)"),
+            ("Bollywood gaane search karo.", "Write(\"box-0\", Return)"),
+            (
+                "Write a nice comment on this video.",
+                "Write(\"box-1\", Send)",
+            ),
+            (
+                "Comment that this was very helpful.",
+                "Write(\"box-1\", Send)",
+            ),
+            ("Open YouTube, search for jazz and play one.", "Steps"),
+            ("Go to wikipedia and look up tigers.", "Steps"),
+            (
+                "Change the Rino language to Hindi.",
+                "Language(Some(Only(Hindi)))",
+            ),
+            (
+                "Rino ki language English kar do.",
+                "Language(Some(Only(English)))",
+            ),
+        ];
+        let messages = [
+            "Open a new branch and push the changes.",
+            "Search the code for unused functions.",
+            "Click handling is broken on the login page, fix it.",
+            "Write a comment above that function.",
+            "Go to the settings file and change the timeout.",
+            "Why does it open Safari when I say open YouTube?",
+            "Add a feature to change the language by voice.",
+            "Switch to the main branch.",
+            "Is line ko delete kar do.",
+            "The play button doesn't work.",
+        ];
+        let controls = [
+            "button Back",
+            "button Search",
+            "link Home",
+            "link Shorts",
+            "button Sign in",
+            "link Lofi beats to study to, 3 hours",
+            "link Jazz for rainy days, 1 hour",
+            "link Piano covers, 40 minutes",
+            "button Subscribe",
+            "button Like this video",
+            "button Dislike this video",
+            "button Share",
+            "button Save to playlist",
+            "button Settings",
+            "button Full screen",
+            "button Mute",
+            "link Next",
+            "link Previous",
+            "button Clear",
+            "button Comment",
+        ]
+        .map(String::from);
+        let clicks = [
+            ("Play the first video.", 5),
+            ("Play the jazz one.", 6),
+            ("Pehla video chala do.", 5),
+            ("Subscribe to this channel.", 8),
+            ("Like this.", 9),
+            ("Make it full screen.", 14),
+            ("Go to the next page.", 16),
+            ("Go back.", 0),
+            ("Post the comment.", 19),
+            ("Awaaz band karo.", 15),
+        ];
+        let boxes = [
+            ("Why does the build fail after the last commit?", "box-0"),
+            ("Fix the header and push it.", "box-0"),
+            ("Ye test kyun fail ho raha hai?", "box-0"),
+        ];
+        let desk = [
+            named("box-0", "Terminal 3, Claude Code", false),
+            named("box-1", "Search files by name", false),
+            named("box-2", "Commit message", false),
+        ];
+        let jev = Config::parse("").unwrap().jev;
+        let llm = Config::parse("[jev]\nthrough_llm = true").unwrap().jev;
+        for (name, config) in [("Jev", jev), ("LLM", llm)] {
+            let jev = Jev::new(&config).unwrap();
+            let mut times: Vec<u128> = Vec::new();
+            let (mut done, mut typed, mut clicked, mut placed) = (0, 0, 0, 0);
+            for (said, wanted) in commands {
+                let scene = Scene {
+                    app: "Safari",
+                    title: "Lofi mix",
+                    boxes: video.iter().collect(),
+                };
+                let start = std::time::Instant::now();
+                let got = jev.command(said, false, &apps, &scene).await;
+                times.push(start.elapsed().as_millis());
+                let got = got.map_or_else(
+                    |e| format!("{e:#}"),
+                    |c| c.map_or("None".into(), |c| format!("{c:?}")),
+                );
+                done += usize::from(got == wanted);
+                if got != wanted {
+                    println!("{name}: {said} -> {got}, not {wanted}");
+                }
+            }
+            for said in messages {
+                let scene = Scene {
+                    app: "Visual Studio Code",
+                    title: "rino",
+                    boxes: code.iter().collect(),
+                };
+                let start = std::time::Instant::now();
+                let got = jev.command(said, false, &apps, &scene).await;
+                times.push(start.elapsed().as_millis());
+                let is_message = matches!(got, Ok(None | Some(Command::Message)));
+                typed += usize::from(is_message);
+                if !is_message {
+                    println!("{name}: {said} -> {got:?}, not a message");
+                }
+            }
+            for (said, wanted) in clicks {
+                let start = std::time::Instant::now();
+                let got = jev.click(said, "Safari", &controls).await;
+                times.push(start.elapsed().as_millis());
+                let is_right = matches!(got, Ok(Some(i)) if i == wanted);
+                clicked += usize::from(is_right);
+                if !is_right {
+                    println!("{name}: click {said} -> {got:?}, not {wanted}");
+                }
+            }
+            for (said, wanted) in boxes {
+                let start = std::time::Instant::now();
+                let got = jev.box_for(said, &desk.iter().collect::<Vec<_>>()).await;
+                times.push(start.elapsed().as_millis());
+                placed += usize::from(matches!(&got, Ok(Some(d)) if d.target_id == wanted));
+            }
+            times.sort_unstable();
+            println!(
+                "{name}: actions {done}/{}, messages {typed}/{}, clicks {clicked}/{}, boxes {placed}/{}, median {} ms, 9 of 10 within {} ms",
+                commands.len(),
+                messages.len(),
+                clicks.len(),
+                boxes.len(),
+                times[times.len() / 2],
+                times[times.len() * 9 / 10],
+            );
+        }
     }
 }

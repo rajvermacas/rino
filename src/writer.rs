@@ -259,6 +259,27 @@ fn accepted_effort<'a>(model: &str, effort: &'a str) -> &'a str {
     }
 }
 
+const CHOOSE: &str = r#"You decide for a voice app. You get the state, with what the speaker said, and questions. Each question has instructions and criteria: the possible answers by their id, with what they mean. Speech recognition makes mistakes, so go by the meaning.
+Answer only with JSON that has every question's name and the id of the answer that fits best, or null if none does: {"question": "id"}"#;
+
+/// Answers the router's questions as Jev would, but sure of every answer.
+pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Result<Value> {
+    let input = json!({"state": state, "questions": questions});
+    let text = ask(config, CHOOSE, &input.to_string()).await?;
+    let object = text.find('{').zip(text.rfind('}'));
+    let object = object.and_then(|(start, end)| text.get(start..=end));
+    let chosen: Map<String, Value> = serde_json::from_str(object.context("no choice")?)?;
+    let answers: Map<String, Value> = chosen
+        .into_iter()
+        .map(|(name, id)| {
+            let confidence = if id.is_string() { 1.0 } else { 0.0 };
+            let choice = id.as_str().unwrap_or("none");
+            (name, json!({"choice": choice, "confidence": confidence}))
+        })
+        .collect();
+    Ok(json!({ "answers": answers }))
+}
+
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
     let model = settings::model();
