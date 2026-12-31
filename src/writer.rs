@@ -56,7 +56,7 @@ leave_out - the parts said to you rather than to the reader, copied exactly: whe
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
-text - for a finished message, what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language, same meaning, nothing added, answered or lost. Otherwise null.
+text - for a message, unless its state is "cut": what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language, same meaning, nothing added, answered or lost. Otherwise null.
 
 begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
 

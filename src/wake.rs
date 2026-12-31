@@ -740,8 +740,11 @@ impl<'a> Listener<'a> {
                     is_clicked = false;
                     // Send has nothing left to send.
                     hud::take_click();
-                    // What was said meanwhile belongs here, not where the request was made.
-                    *started_in = ax::focus();
+                    // A message begun before the request stays where it was begun. Otherwise,
+                    // what was said meanwhile belongs here.
+                    if rest.is_none() || matches!(outcome, Outcome::Rest(_)) {
+                        *started_in = ax::focus();
+                    }
                     match outcome {
                         Outcome::Stopped(step) => {
                             tracing::warn!("stopped at {step:?}");

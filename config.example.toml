@@ -124,7 +124,7 @@ enabled = true
 # you dictate is sent away. Then Rino carries out no requests, and you end each message
 # with the stop phrase.
 on_this_mac = false
-# Only for `on_this_mac`: below this, Rino shows numbered choices instead of sending.
+# How sure the model on this Mac must be to choose another window of the app you are in.
 min_confidence = 0.55
 
 # The LLM reads what you say at each pause: whether you are finished, what it asks for, and
