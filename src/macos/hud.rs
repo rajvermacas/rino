@@ -134,6 +134,14 @@ pub fn take_click() -> Option<Click> {
     }
 }
 
+/// Whether Stop, Clear or Cancel was clicked since the last call. Any other click is
+/// kept for `take_click`.
+pub fn take_cancel() -> bool {
+    CLICKED
+        .compare_exchange(CANCEL, NOTHING, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
 /// Runs the AppKit loop that draws the panel. Never returns.
 pub fn run_app(key_names: [String; 2]) {
     let main = MainThreadMarker::new().expect("must be called on the main thread");

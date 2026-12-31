@@ -1,8 +1,8 @@
 # Copy to ~/Library/Application Support/rino/config.toml and edit.
 # Every value below is the built-in default, so you can delete what you don't change.
 
-# When false, you just talk. Whatever you said before the stop phrase is sent, and
-# speech that isn't followed by it stays on screen until you send or clear it.
+# When false, you just talk, and the LLM sends it when you have finished. Without the
+# LLM, it stays on screen until you say the stop phrase, or send or clear it.
 # When true, a dictation starts with the start phrase and Hex records it.
 require_start_phrase = false
 

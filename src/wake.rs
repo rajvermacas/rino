@@ -127,7 +127,7 @@ async fn settle(before: Option<String>) {
 
 /// Ends once the speaker clicks Stop.
 async fn stop_click() {
-    while hud::take_click() != Some(Click::Cancel) {
+    while !hud::take_cancel() {
         tokio::time::sleep(POLL).await;
     }
 }
@@ -279,12 +279,20 @@ impl Check {
 
     /// Whether there was nothing to send but "send it now".
     fn is_only_closing(&self) -> bool {
-        let reading = self.reading.as_ref();
-        reading.is_some_and(|r| {
-            let is_empty = r.message(&self.heard).is_empty();
-            // Naming a box is no closing remark.
-            r.state == State::Send && r.place.is_none() && !r.has_instruction() && is_empty
-        })
+        let Some(reading) = &self.reading else {
+            return self.task.is_empty() && self.ended.as_deref() == Some("");
+        };
+        // Naming a box is no closing remark.
+        reading.state == State::Send
+            && reading.place.is_none()
+            && !reading.has_instruction()
+            && reading.message(&self.heard).is_empty()
+    }
+
+    /// Whether the LLM is done with it and there is something to send.
+    fn is_sendable(&self) -> bool {
+        let message = self.reading.as_ref().map(|r| r.message(&self.heard));
+        self.task.is_empty() && message.is_none_or(|m| !m.is_empty())
     }
 
     /// Whether to send the message now.
@@ -654,6 +662,8 @@ impl<'a> Listener<'a> {
                         // Its answer is dropped if this is a request.
                         let window = started_in.as_ref();
                         check = start_check(heard.clone(), window, quiet_since);
+                        // The click was for less than this.
+                        is_clicked = false;
                         if draft.clips.is_empty() || is_broken_off {
                             let started = Instant::now();
                             let outcome = self.carry_out(window, &heard).await;
@@ -667,7 +677,8 @@ impl<'a> Listener<'a> {
                                     self.forget_old_audio(started)?;
                                     *draft = Draft::default();
                                     check = None;
-                                    is_clicked = false;
+                                    // Send has nothing left to send.
+                                    hud::take_click();
                                     // What was said meanwhile belongs here, not where
                                     // the request was made.
                                     *started_in = ax::focus();
@@ -722,7 +733,7 @@ impl<'a> Listener<'a> {
                 if is_read && check.is_waiting() {
                     show(by_remark.clone(), false, draft.text(""));
                 }
-                if check.is_due() || (is_clicked && check.task.is_empty()) {
+                if check.is_due() || (is_clicked && check.is_sendable()) {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
                     return Ok(self.finished(check.said(), check.exact(), draft));
                 }

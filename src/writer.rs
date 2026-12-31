@@ -57,20 +57,20 @@ text: what goes into the box: what they said without leave_out, tidied up as a c
 - What is fine already stays as it is. If they tell you the exact text, use exactly that.
 
 With the boxes 1 "Chat with Gemini", 2 "Terminal 1, zsh", 3 "Terminal 2, ✳ Fix login":
-"Can you check the..." -> {"state":"cut","leave_out":[],"box":null,"text":null}
-"I looked at the login page. It is slow." -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
-"Okay, so I looked at the login page. It is slow. Find out why." -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
-"Add a dark mode. Let me think..." -> {"state":"cut","leave_out":["Let me think..."],"box":null,"text":null}
+"Can you check the" -> {"state":"cut","leave_out":[],"box":null,"text":null}
+"I looked at the login page. It is slow" -> {"state":"open","leave_out":[],"box":null,"text":"I looked at the login page. It is slow."}
+"Okay, so I looked at the login page. It is slow. Find out why" -> {"state":"done","leave_out":[],"box":null,"text":"I looked at the login page. It is slow. Find out why."}
+"Add a dark mode. Let me think" -> {"state":"cut","leave_out":["Let me think"],"box":null,"text":null}
 "Is it possible that? The page is? Slow because of the images" -> {"state":"done","leave_out":[],"box":null,"text":"Is it possible that the page is slow because of the images?"}
 "make the title blue send it now" -> {"state":"send","leave_out":["send it now"],"box":null,"text":"Make the title blue."}
-"The button should say go to the terminal. Change it." -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
-"Go to the Gemini chat and ask: why is the sky blue?" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
-"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code." -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code."],"box":3,"text":"Why does the build fail?"}
-"For Gemini, just write a good morning and nothing else." -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else."],"box":1,"text":"good morning"}
-"Why did it go to Gemini and not to the terminal?" -> {"state":"done","leave_out":[],"box":null,"text":"Why did it go to Gemini and not to the terminal?"}
-"Haan, ye theek hai, aage badho." -> {"state":"done","leave_out":[],"box":null,"text":"Haan, ye theek hai, aage badho."}
-"So the the list it don't refresh when I, when I add a item. Can you... No, not add, when I delete one. Can you see why is it happening?" -> {"state":"done","leave_out":[],"box":null,"text":"The list doesn't refresh when I delete an item. Can you see why it is happening?"}
-"Gemny se poocho ki ye error kyun aa raha hai aur isko kaise theek kare." -> {"state":"done","leave_out":["Gemny se poocho ki"],"box":1,"text":"Ye error kyun aa raha hai, aur isko kaise theek karein?"}"#;
+"The button should say go to the terminal. Change it" -> {"state":"done","leave_out":[],"box":null,"text":"The button should say “go to the terminal”. Change it."}
+"Go to the Gemini chat and ask: why is the sky blue" -> {"state":"done","leave_out":["Go to the Gemini chat and ask:"],"box":1,"text":"Why is the sky blue?"}
+"My cursor is in Gemini. But why does the build fail? I want this to go to Claude Code" -> {"state":"done","leave_out":["My cursor is in Gemini. But","I want this to go to Claude Code"],"box":3,"text":"Why does the build fail?"}
+"For Gemini, just write a good morning and nothing else" -> {"state":"done","leave_out":["For Gemini, just write a","and nothing else"],"box":1,"text":"good morning"}
+"Why did it go to Gemini and not to the terminal" -> {"state":"done","leave_out":[],"box":null,"text":"Why did it go to Gemini and not to the terminal?"}
+"Haan, ye theek hai, aage badho" -> {"state":"done","leave_out":[],"box":null,"text":"Haan, ye theek hai, aage badho."}
+"So the the list it don't refresh when I, when I add a item. Can you... No, not add, when I delete one. Can you see why is it happening" -> {"state":"done","leave_out":[],"box":null,"text":"The list doesn't refresh when I delete an item. Can you see why it is happening?"}
+"Gemny se poocho ki ye error kyun aa raha hai aur isko kaise theek kare" -> {"state":"done","leave_out":["Gemny se poocho ki"],"box":1,"text":"Ye error kyun aa raha hai, aur isko kaise theek karein?"}"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
