@@ -740,11 +740,9 @@ impl<'a> Listener<'a> {
                     is_clicked = false;
                     // Send has nothing left to send.
                     hud::take_click();
-                    // A message begun before the request stays where it was begun. Otherwise,
-                    // what was said meanwhile belongs here.
-                    if rest.is_none() || matches!(outcome, Outcome::Rest(_)) {
-                        *started_in = ax::focus();
-                    }
+                    // What comes next belongs here, such as in the app that was opened.
+                    *started_in = ax::focus();
+                    let is_ready = matches!(outcome, Outcome::Rest(_));
                     match outcome {
                         Outcome::Stopped(step) => {
                             tracing::warn!("stopped at {step:?}");
@@ -760,7 +758,10 @@ impl<'a> Listener<'a> {
                             text: rest.clone(),
                         };
                         draft.add(clip, MAX_DRAFT_SECONDS);
-                        check = start_check(rest, started_in.as_ref(), Instant::now(), false);
+                        // A begun message waits for the speaker to go on.
+                        if is_ready {
+                            check = start_check(rest, started_in.as_ref(), Instant::now(), false);
+                        }
                         show(waiting.clone(), false, draft.text(""));
                     }
                     continue;
