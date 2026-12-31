@@ -8,10 +8,11 @@ use crate::{
     macos::{
         ax::{self, Focus},
         hud::{self, Click, View},
+        screen,
         window::{self, Installed},
     },
     phrases::{self, Wake},
-    router::{self, Jev},
+    router::{self, Command, Jev, Place},
     sound,
     tiny::{Language, Tiny},
     vad::{FRAME, Segmenter, Silero},
@@ -119,6 +120,50 @@ fn shorten(remark: &str) -> String {
     short
 }
 
+/// Something to click once the speaker has agreed.
+struct Pending {
+    place: Clickable,
+    /// What they said, a message after all if they disagree.
+    clip: Clip,
+}
+
+enum Clickable {
+    Control(String, ax::Element),
+    /// An app, and a place on the screen.
+    Spot(i32, (f64, f64)),
+}
+
+impl Clickable {
+    /// Whether it worked.
+    fn click(&self) -> bool {
+        match self {
+            Self::Control(name, control) => {
+                let is_pressed = control.press();
+                tracing::info!("clicked {name:?}: {is_pressed}");
+                is_pressed
+            }
+            Self::Spot(pid, spot) => screen::click(*pid, *spot)
+                .inspect_err(|e| tracing::warn!("{e:#}"))
+                .is_ok(),
+        }
+    }
+}
+
+fn ask_to_click(pending: &Pending) {
+    let choice = match &pending.place {
+        Clickable::Control(name, _) => format!("Yes, click “{}”", shorten(name)),
+        Clickable::Spot(..) => "Yes, click where the pointer is".into(),
+    };
+    hud::show(View {
+        status: "Click this?".into(),
+        text: pending.clip.text.clone(),
+        choices: vec![choice, "No, it's a message".into()],
+        cancel: "Clear",
+        mute: "Mute",
+        ..View::default()
+    });
+}
+
 /// The answer to `ask_to_send`. `None` if the speaker goes on with the message.
 fn yes_or_no(text: &str) -> Option<bool> {
     let words: Vec<String> = text
@@ -175,6 +220,12 @@ fn ending(text: &str, config: &Config) -> Ending {
         return Ending::Mute(rest.to_owned());
     }
     Ending::None
+}
+
+/// A command, ready to be carried out.
+enum Ordered {
+    Open(Installed),
+    Click,
 }
 
 #[derive(Debug, PartialEq)]
@@ -353,6 +404,8 @@ impl<'a> Listener<'a> {
         let mut is_hex_dictating = false;
         // What to send if the speaker says yes to "Send without ...?"
         let mut offer: Option<String> = None;
+        // The same for a click. Never both.
+        let mut pending: Option<Pending> = None;
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
@@ -364,12 +417,18 @@ impl<'a> Listener<'a> {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
                     offer = None;
+                    pending = None;
                     self.segmenter.ignore_current();
                     hud::idle();
                     tracing::info!("cleared");
                     continue;
                 }
                 Some(Click::Choice(answer)) => {
+                    if let Some(asked) = pending.take()
+                        && !(answer == 0 && asked.place.click())
+                    {
+                        draft.add(asked.clip, MAX_DRAFT_SECONDS);
+                    }
                     if let Some(text) = offer.take().filter(|_| answer == 0) {
                         tracing::info!("sent by click");
                         return Ok(self.finished(&text, draft));
@@ -420,6 +479,20 @@ impl<'a> Listener<'a> {
                 let text = tiny.transcribe(&audio, language)?;
                 tracing::info!("heard {language:?} {text:?}");
                 let answer = yes_or_no(&text);
+                if let Some(asked) = pending.take() {
+                    if text.is_empty() {
+                        ask_to_click(&asked);
+                        pending = Some(asked);
+                        continue;
+                    }
+                    if !(answer == Some(true) && asked.place.click()) {
+                        draft.add(asked.clip, MAX_DRAFT_SECONDS);
+                    }
+                    show(waiting.clone(), false, draft.text(""));
+                    if answer.is_some() {
+                        continue;
+                    }
+                }
                 if text.is_empty() && (offer.is_none() || answer.is_none()) {
                     // A noise doesn't answer the question.
                     match &offer {
@@ -452,11 +525,32 @@ impl<'a> Listener<'a> {
                     Ending::None => {
                         if draft.clips.is_empty()
                             && let Some(judge) = judge
-                            && let Some(app) = self.app_to_open(judge, &text).await
-                            && open(&app)
+                            && let Some(command) = self.command(judge, &text).await
                         {
-                            show(waiting.clone(), false, String::new());
-                            continue;
+                            let is_done = match command {
+                                Ordered::Open(app) => open(&app),
+                                Ordered::Click => {
+                                    let place = self.place_to_click(started_in.as_ref(), &text);
+                                    match place.await {
+                                        Some((place, true)) => place.click(),
+                                        Some((place, false)) => {
+                                            if let Clickable::Spot(_, spot) = &place {
+                                                screen::point_at(*spot);
+                                            }
+                                            let clip = clip(text);
+                                            let asked = Pending { place, clip };
+                                            ask_to_click(&asked);
+                                            pending = Some(asked);
+                                            continue;
+                                        }
+                                        None => false,
+                                    }
+                                }
+                            };
+                            if is_done {
+                                show(waiting.clone(), false, String::new());
+                                continue;
+                            }
                         }
                         let words = text.len();
                         draft.add(clip(text), MAX_DRAFT_SECONDS);
@@ -488,20 +582,63 @@ impl<'a> Listener<'a> {
         }
     }
 
-    /// The app that `said` asks to open, if it asks for nothing else.
-    async fn app_to_open(&mut self, judge: &Judge, said: &str) -> Option<Installed> {
+    /// What `said` asks to do, if it is nothing but a command.
+    async fn command(&mut self, judge: &Judge, said: &str) -> Option<Ordered> {
         if said.is_empty() || !self.config.jev.enabled || self.config.jev.on_this_mac {
             return None;
         }
         let mut apps = window::installed_apps();
         let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
-        if !router::may_open_app(judge, said, &names) {
+        if !router::may_be_command(judge, said, &names) {
             return None;
         }
         let jev = Jev::new(&self.config.jev).ok()?;
-        let app = jev.app_to_open(said, &names).await;
-        let app = app.inspect_err(|e| tracing::warn!("Jev: {e:#}")).ok()??;
-        Some(apps.swap_remove(app))
+        let command = jev.command(said, &names).await;
+        match command
+            .inspect_err(|e| tracing::warn!("Jev: {e:#}"))
+            .ok()??
+        {
+            Command::Open(app) => Some(Ordered::Open(apps.swap_remove(app))),
+            Command::Click => Some(Ordered::Click),
+        }
+    }
+
+    /// Where to click in `window` to do what `said` asks, and whether that is sure.
+    async fn place_to_click(
+        &self,
+        window: Option<&Focus>,
+        said: &str,
+    ) -> Option<(Clickable, bool)> {
+        let window = window.filter(|w| w.is_current())?;
+        hud::show(View {
+            status: "Looking at the window…".into(),
+            is_busy: true,
+            text: said.into(),
+            ..View::default()
+        });
+        let mut controls = window.controls();
+        let picture = screen::picture(window.pid());
+        tracing::info!(
+            "{} controls, picture: {}",
+            controls.len(),
+            picture.is_some()
+        );
+        let names: Vec<String> = controls.iter().map(|(name, _)| name.clone()).collect();
+        let jev = Jev::new(&self.config.jev).ok()?;
+        let click = jev
+            .click(said, window.app_name(), &names, picture.as_ref())
+            .await
+            .inspect_err(|e| tracing::warn!("Jev: {e:#}"))
+            .ok()??;
+        let place = match click.place {
+            Place::Control(i) => {
+                let (name, control) = controls.swap_remove(i);
+                Clickable::Control(name, control)
+            }
+            Place::Spot(x, y) => Clickable::Spot(window.pid(), picture?.spot(x, y)?),
+        };
+        // The window may have changed in the meantime.
+        window.is_current().then_some((place, click.is_sure))
     }
 
     /// Sends `text`, the beginning of `draft`.

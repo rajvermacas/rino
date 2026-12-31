@@ -4,6 +4,7 @@
 use crate::{
     config::{Alias, Config, JevConfig},
     judge::Judge,
+    macos::screen::Picture,
     phrases, setup,
 };
 use anyhow::{Context, Result, ensure};
@@ -313,7 +314,9 @@ impl<'a> Jev<'a> {
 
 /// Apps are matched by name only for sentences this short.
 const MAX_COMMAND_WORDS: usize = 12;
-const SHORT_COMMAND_WORDS: usize = 4;
+const SHORT_COMMAND_WORDS: usize = 8;
+/// What a request calls the picture of the window.
+const PICTURE: &str = "window_picture";
 
 fn which_app(apps: &[String]) -> Value {
     let mut names: Map<String, Value> = apps
@@ -336,10 +339,10 @@ fn app_index(choice: &str) -> Option<usize> {
     choice.strip_prefix('a')?.parse().ok()
 }
 
-/// Whether `said` may be a command to open one of `apps`. This model often takes a
-/// message for a command, so `Jev::app_to_open` has to confirm it. It keeps most of
+/// Whether `said` may be a command: short, or to open one of `apps`. This model often
+/// takes a message for a command, so `Jev::command` has to confirm it. It keeps most of
 /// what is dictated from being sent for that.
-pub fn may_open_app(judge: &Judge, said: &str, apps: &[String]) -> bool {
+pub fn may_be_command(judge: &Judge, said: &str, apps: &[String]) -> bool {
     let words = said.split_whitespace().count();
     if words > MAX_COMMAND_WORDS {
         return false;
@@ -379,37 +382,76 @@ pub fn may_open_app(judge: &Judge, said: &str, apps: &[String]) -> bool {
         .is_some_and(|p| p >= 0.45)
 }
 
+/// What a sentence asks Rino to do, if it isn't a message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Open one of the apps.
+    Open(usize),
+    /// Click something in the window in front.
+    Click,
+}
+
+/// Where to click.
+#[derive(Debug, PartialEq)]
+pub struct Click {
+    pub place: Place,
+    /// If not, the speaker should be asked.
+    pub is_sure: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Place {
+    Control(usize),
+    /// Fractions of the picture's width and height.
+    Spot(f64, f64),
+}
+
 impl Jev<'_> {
-    /// Which of `apps` to open, if `said` is nothing but a command to do that.
-    pub async fn app_to_open(&self, said: &str, apps: &[String]) -> Result<Option<usize>> {
-        let mut body = json!({
-            "state": {"said": said},
-            "questions": {
-                "app": which_app(apps),
-                "kind": {
-                    "type": "choice",
-                    "instructions": "Someone speaks to a voice app that types what they say and \
-                                     can also open apps. Is this sentence a command to open an \
-                                     app, or text to type?",
-                    "criteria": {
-                        "open": "A command that only asks to open, show or go to one app now, \
-                                 however the app's name is spelled, also when the name itself \
-                                 holds a word like 'open' or 'code': 'open Safari', 'navigate to \
-                                 Chrome', 'navigate to Open Code', 'go to text edit', 'switch \
-                                 back to VS Code', 'take me to Notes', 'Brave kholo'.",
-                        "message": "Text to type: a task with more steps, such as 'open Safari \
-                                    and check the login page', a request about a project, such \
-                                    as 'open the settings file', 'navigate to the login tab' or \
-                                    'add a button that opens Maps', a question, a fact, such as \
-                                    'I opened Chrome', or a rule.",
-                    },
-                },
-            },
-        });
+    fn body(&self, state: Value, questions: Value, picture: Option<&Picture>) -> Value {
+        let mut body = json!({"state": state, "questions": questions});
         if !self.config.model.is_empty() {
             body["model"] = self.config.model.as_str().into();
         }
-        let reply = self.ask(&body).await?;
+        if let Some(picture) = picture {
+            body["state"]["window"] = PICTURE.into();
+            body["assets"] = json!({
+                PICTURE: {"type": "image", "format": "jpg", "data_base64": picture.base64},
+            });
+        }
+        body
+    }
+
+    /// What `said` asks for, if it is nothing but a command.
+    pub async fn command(&self, said: &str, apps: &[String]) -> Result<Option<Command>> {
+        let questions = json!({
+            "app": which_app(apps),
+            "kind": {
+                "type": "choice",
+                "instructions": "Someone speaks to a voice app that types what they say into the \
+                                 window in front. It can also open apps and click in that \
+                                 window. What is this sentence?",
+                "criteria": {
+                    "open": "A command that only asks to open, show or go to one app now, \
+                             however the app's name is spelled, also when the name itself \
+                             holds a word like 'open' or 'code': 'open Safari', 'navigate to \
+                             Chrome', 'navigate to Open Code', 'go to text edit', 'switch \
+                             back to VS Code', 'take me to Notes', 'Brave kholo'.",
+                    "click": "A command that only asks to click one thing in the window in \
+                              front now, such as a button, tab, menu or list entry: 'create a \
+                              new session', 'start a new chat', 'search my chats', 'go to \
+                              settings', 'open the chat about invoices', 'close the sidebar', \
+                              'nayi chat kholo'.",
+                    "message": "Text to type: a task for a person or an assistant, such as 'fix \
+                                the login page', 'open Safari and check the login page', 'open \
+                                the settings file', 'add a button that opens Maps', 'create a \
+                                new table for users' or 'run the tests', a question, a fact, \
+                                such as 'I opened Chrome', or a rule.",
+                },
+            },
+        });
+        let reply = self
+            .ask(&self.body(json!({"said": said}), questions, None))
+            .await?;
         let app = Choice::deserialize(&reply["answers"]["app"])?;
         let kind = Choice::deserialize(&reply["answers"]["kind"])?;
         tracing::info!(
@@ -418,9 +460,128 @@ impl Jev<'_> {
             kind.confidence,
             app.confidence
         );
-        let is_command = kind.choice == "open" && kind.confidence >= 0.6 && app.confidence >= 0.5;
-        Ok(app_index(&app.choice).filter(|&i| is_command && i < apps.len()))
+        let open = app_index(&app.choice)
+            .filter(|&i| i < apps.len() && app.confidence >= 0.5)
+            .map(Command::Open);
+        Ok(match kind.choice.as_str() {
+            _ if kind.confidence < 0.6 => None,
+            "open" => open,
+            "click" => Some(Command::Click),
+            _ => None,
+        })
     }
+
+    /// What to click in a window of `app` to do what `said` asks. A spot in the picture
+    /// is only for windows that don't name their `controls`, and never sure.
+    pub async fn click(
+        &self,
+        said: &str,
+        app: &str,
+        controls: &[String],
+        picture: Option<&Picture>,
+    ) -> Result<Option<Click>> {
+        let state = json!({"app": app, "speech": said});
+        if controls.is_empty() {
+            if picture.is_none() {
+                return Ok(None);
+            }
+            let questions = json!({"spot": {
+                "type": "box",
+                "instructions": format!("In the image {PICTURE}: the control to click to do this: {said}"),
+            }});
+            let reply = self.ask(&self.body(state, questions, picture)).await?;
+            let spot = &reply["answers"]["spot"]["box"];
+            let middle = |a: &str, b: &str| Some((spot[a].as_f64()? + spot[b].as_f64()?) / 2.0);
+            let place = middle("left", "right").zip(middle("top", "bottom"));
+            return Ok(place.map(|(x, y)| Click {
+                place: Place::Spot(x, y),
+                is_sure: false,
+            }));
+        }
+        let mut names: Map<String, Value> = controls
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (format!("c{i}"), name.as_str().into()))
+            .collect();
+        names.insert(
+            NONE.into(),
+            "None: it is a message to type, or nothing here does it".into(),
+        );
+        let questions = json!({
+            "control": {
+                "type": "choice",
+                "instructions": "Which control of the window would do what the speaker asks?",
+                "criteria": names,
+            },
+            "risk": {
+                "type": "choice",
+                "instructions": "Could doing what the speaker asks be hard to undo?",
+                "criteria": {
+                    "safe": "No, it only shows, opens, closes, searches or starts something: \
+                             'create a new session', 'go to settings', 'hide the sidebar'.",
+                    "risky": "Yes, it deletes, sends, publishes, buys, accepts or signs out: \
+                              'delete this chat', 'submit the form', 'place the order', 'merge \
+                              it', 'log out'.",
+                },
+            },
+        });
+        let reply = self.ask(&self.body(state, questions, picture)).await?;
+        parse_click(&reply, controls.len(), self.config.min_confidence)
+    }
+
+    /// Which of `boxes` the message `text` belongs in, by the look of the window. For
+    /// when none has the cursor.
+    pub async fn box_for(
+        &self,
+        text: &str,
+        boxes: &[&Candidate],
+        picture: &Picture,
+    ) -> Result<Option<Decision>> {
+        let names: Map<String, Value> = boxes
+            .iter()
+            .map(|c| (c.id.clone(), c.option().into()))
+            .collect();
+        let questions = json!({"box": {
+            "type": "choice",
+            "instructions": "The speaker dictated this message in the window of the picture. Into \
+                             which of its text boxes would they type it?",
+            "criteria": names,
+        }});
+        let state = json!({"message": text});
+        let reply = self
+            .ask(&self.body(state, questions, Some(picture)))
+            .await?;
+        let choice = Choice::deserialize(&reply["answers"]["box"])?;
+        tracing::info!("box by picture: {} {:.2}", choice.choice, choice.confidence);
+        let is_known = boxes.iter().any(|c| c.id == choice.choice);
+        Ok(is_known.then_some(Decision {
+            target_id: choice.choice,
+            confidence: choice.confidence,
+            reason: "chosen by Jev from a picture".into(),
+            message: None,
+        }))
+    }
+}
+
+fn parse_click(reply: &Value, controls: usize, min_confidence: f64) -> Result<Option<Click>> {
+    let control = Choice::deserialize(&reply["answers"]["control"])?;
+    let risk = Choice::deserialize(&reply["answers"]["risk"])?;
+    tracing::info!(
+        "click? {} {:.2}, {} {:.2}",
+        control.choice,
+        control.confidence,
+        risk.choice,
+        risk.confidence
+    );
+    let index = control
+        .choice
+        .strip_prefix('c')
+        .and_then(|i| i.parse().ok());
+    let is_safe = risk.choice == "safe" && risk.confidence >= 0.6;
+    Ok(index.filter(|&i| i < controls).map(|i| Click {
+        place: Place::Control(i),
+        is_sure: is_safe && control.confidence >= min_confidence,
+    }))
 }
 
 impl Router for Jev<'_> {
@@ -916,6 +1077,22 @@ mod tests {
         let reply = answers(("slack", 0.9), ("p1", 0.9), ("w1", 0.6), "type");
         let d = parse_answers(&reply, text, &windows(), 0.55).unwrap();
         assert_eq!(d.unwrap().message.as_deref(), Some("Fix it."));
+    }
+
+    #[test]
+    fn only_a_safe_clear_click_is_sure() {
+        let parse = |control: &str, sure: f64, risk: &str| {
+            let reply = json!({"answers": {
+                "control": {"choice": control, "confidence": sure},
+                "risk": {"choice": risk, "confidence": 0.9},
+            }});
+            parse_click(&reply, 2, 0.55).unwrap()
+        };
+        assert!(parse("c1", 0.9, "safe").unwrap().is_sure);
+        assert!(!parse("c1", 0.9, "risky").unwrap().is_sure);
+        assert!(!parse("c1", 0.3, "safe").unwrap().is_sure);
+        assert_eq!(parse("none", 0.9, "safe"), None);
+        assert_eq!(parse("c2", 0.9, "safe"), None);
     }
 
     #[test]

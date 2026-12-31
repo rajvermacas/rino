@@ -101,6 +101,17 @@ in the settings.
 A message goes to the text box where you began speaking. To use another box of that
 window or another app, name it ("In the search box, ..."), or open the app first.
 
+Say "create a new session" or "go to settings" and Rino clicks that button in the
+current window. It asks first if it isn't sure, or if a click could delete, send or
+buy something.
+
+For such a command, or when a window has several text boxes and none has the cursor,
+Rino sends OpenRouter a picture of that one window, with everything visible in it, and
+the names of its buttons or boxes. macOS asks once to allow Screen Recording; without
+it Rino goes by the names alone. The picture is never written to disk. To find such
+commands, Rino also sends the first words of a message, if they are short, as soon as
+they are spoken.
+
 Each finished dictation is sent to OpenRouter with the names of your apps and of the
 text boxes in the current window, unless you name an alias ("Hey Claude"), pass `--local`, set
 `on_this_mac = true` under `[jev]`, or turn Jev off. Rino only lets OpenRouter use

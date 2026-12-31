@@ -43,6 +43,19 @@ const THIS_WINDOW: Limits = Limits {
 /// How long an Electron app gets to describe its window.
 const ELECTRON_WAIT: Duration = Duration::from_millis(800);
 
+/// The same for what can be clicked.
+const CONTROLS_TIME: Duration = Duration::from_millis(900);
+const MAX_CONTROLS: usize = 150;
+const CONTROLS: &[&str] = &[
+    "AXButton",
+    "AXLink",
+    "AXTab",
+    "AXRadioButton",
+    "AXCheckBox",
+    "AXMenuButton",
+    "AXPopUpButton",
+];
+
 struct Limits {
     inputs: usize,
     nodes: usize,
@@ -155,10 +168,50 @@ impl Element {
         }
     }
 
+    fn perform(&self, action: &str) -> bool {
+        let action = CFString::new(action);
+        // SAFETY: both arguments are live.
+        let err =
+            unsafe { sys::AXUIElementPerformAction(self.raw(), action.as_concrete_TypeRef()) };
+        err == sys::kAXErrorSuccess
+    }
+
     pub fn raise(&self) {
-        let action = CFString::new("AXRaise");
-        // SAFETY: both arguments are live. See `set_flag` about failure.
-        unsafe { sys::AXUIElementPerformAction(self.raw(), action.as_concrete_TypeRef()) };
+        self.perform("AXRaise");
+    }
+
+    /// Clicks a control. An app that answers late, because the click keeps it busy,
+    /// counts as failed.
+    pub fn press(&self) -> bool {
+        self.perform("AXPress")
+    }
+
+    /// What can be clicked under this window, by name, nearest first. Of several with
+    /// one name only the first.
+    fn controls(&self) -> Vec<(String, Self)> {
+        let deadline = Instant::now() + CONTROLS_TIME;
+        let mut queue = VecDeque::from([self.clone()]);
+        let mut found: Vec<(String, Self)> = Vec::new();
+        while let Some(node) = queue.pop_front() {
+            if found.len() == MAX_CONTROLS || Instant::now() > deadline {
+                break;
+            }
+            let role = node.text("AXRole").unwrap_or_default();
+            if CONTROLS.contains(&role.as_str()) {
+                let name = ["AXTitle", "AXDescription", "AXHelp", "AXValue"]
+                    .iter()
+                    .find_map(|name| node.text(name))
+                    .map(|name| name.chars().take(80).collect::<String>());
+                if let Some(name) = name
+                    && node.flag("AXEnabled") != Some(false)
+                    && found.iter().all(|(other, _)| *other != name)
+                {
+                    found.push((name, node.clone()));
+                }
+            }
+            queue.extend(node.elements("AXChildren"));
+        }
+        found
     }
 
     fn is_settable(&self, name: &str) -> bool {
@@ -276,6 +329,34 @@ impl Focus {
         format!("{} “{title}”", self.app.name)
     }
 
+    pub fn pid(&self) -> i32 {
+        self.app.pid
+    }
+
+    /// Whether this window is still the one in front.
+    pub fn is_current(&self) -> bool {
+        focus().is_some_and(|now| now.window == self.window)
+    }
+
+    pub fn app_name(&self) -> &str {
+        &self.app.name
+    }
+
+    /// What can be clicked in this window.
+    pub fn controls(&self) -> Vec<(String, Element)> {
+        // Electron apps leave out their controls until asked, other apps ignore it.
+        Element::app(self.app.pid).set_flag("AXManualAccessibility", true);
+        let deadline = Instant::now() + ELECTRON_WAIT;
+        loop {
+            let controls = self.window.controls();
+            // The buttons to close, zoom and minimise a window have no name.
+            if !controls.is_empty() || Instant::now() > deadline {
+                return controls;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn is_in(&self, window: &Element) -> bool {
         self.window == *window
     }
@@ -325,6 +406,10 @@ impl Focus {
             })
             .collect()
     }
+}
+
+pub fn is_front(pid: i32) -> bool {
+    Element::app(pid).flag("AXFrontmost") == Some(true)
 }
 
 /// Waits until typing would land in an input of `app`, which was just opened. If it
