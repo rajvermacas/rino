@@ -21,7 +21,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 rtrb = "0.4"
 rubato = "5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# In order, because an LLM fills in a JSON schema in the order of its fields.
+serde_json = { version = "1", features = ["preserve_order"] }
 strsim = "0.11"
 tinyasr = { path = "vendor/tinyasr" }
 tokio = { version = "1", features = ["rt", "macros", "process", "signal", "time"] }

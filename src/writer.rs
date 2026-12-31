@@ -39,7 +39,7 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
@@ -47,17 +47,17 @@ The others are for you to do, on this Mac, now, when the words only make sense a
 "hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there or can hear them, with nothing for the reader. Once they add anything for the reader, it is a message.
 If the input has step true, it is one step of a request: never "steps".
 
-state - if they now stayed silent, what would they want?
+state - are they done speaking? Look only at how the last sentence ends, not at how good the message is. People speak loosely: they ramble, repeat themselves, start over, change the subject and leave earlier sentences broken. None of that makes a message unfinished, and it is not for you to judge whether the reader will understand it.
 "send": they told you, in any words, to send it or that they are finished. This holds however the words before it end. It has to be said to you about this message, not be part of what the reader should do or know.
-"done": the reader could act on it or answer it as it stands.
-"open": complete sentences, but the point is still to come.
-"cut": the last thought clearly lacks its end, and the reader could not make sense of it. The message is then held back, so not for speech that is only garbled, clumsy or loosely put together. Also when they end by telling you that they are still thinking, or to wait.
+"cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait.
+"open": the last sentence is whole, but it only leads up to something they have clearly announced and not said yet.
+"done": everything else. When in doubt, "done".
 
 leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
-text - for a message, unless its state is "cut": what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language, same meaning, nothing added, answered or lost. Otherwise null.
+text - for a message, unless its state is "cut": what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters; same meaning, nothing added, answered or lost. Otherwise null.
 
 begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
 
@@ -270,10 +270,12 @@ fn reading_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "what", "state", "leave_out", "box", "text", "begun"],
+        "required": ["kind", "what", "ending", "state", "leave_out", "box", "text", "begun"],
         "properties": {
             "kind": {"enum": ["message", "open", "click", "write", "steps", "language", "hello"], "type": "string"},
             "what": {"type": ["string", "null"]},
+            // Unused: writing it down first makes the LLM judge the state better.
+            "ending": {"type": "string"},
             "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
             "leave_out": {"type": "array", "items": {"type": "string"}},
             "box": {"type": ["integer", "null"]},
@@ -431,6 +433,13 @@ fn session() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_llm_quotes_the_ending_before_it_judges() {
+        let schema = reading_schema().to_string();
+        let at = |name: &str| schema.find(&format!("\"{name}\":{{")).unwrap();
+        assert!(at("kind") < at("ending") && at("ending") < at("state"));
+    }
 
     #[test]
     fn a_request_that_cannot_be_done_is_typed_whole() {
