@@ -53,6 +53,9 @@ const EFFORTS: [(&str, &str); 5] = [
 /// The name of the API key, once the config is known.
 static KEY_NAME: OnceLock<String> = OnceLock::new();
 
+/// How loud the speaker was in the newest messages, in dB.
+const VOICE_LEVELS: &str = "VoiceLevels";
+
 struct Settings {
     window: Retained<NSWindow>,
     /// Shows the saved key, masked, until another is typed over it.
@@ -259,12 +262,38 @@ fn save_choice(menu: &NSPopUpButton, setting: &str) {
 }
 
 fn save_name(setting: &str, name: &NSString) {
+    write(setting, name);
+    tracing::info!("{setting}: {name}");
+}
+
+fn write(setting: &str, value: &NSString) {
     // SAFETY: a string is a property list object.
     unsafe {
         NSUserDefaults::standardUserDefaults()
-            .setObject_forKey(Some(name), &NSString::from_str(setting));
+            .setObject_forKey(Some(value), &NSString::from_str(setting));
     }
-    tracing::info!("{setting}: {name}");
+}
+
+/// How loud the speaker was in the newest messages, the oldest first.
+pub fn voice_levels() -> Vec<f32> {
+    let key = NSString::from_str(VOICE_LEVELS);
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&key);
+    levels_in(&saved.map(|s| s.to_string()).unwrap_or_default())
+}
+
+pub fn save_voice_levels(levels: &[f32]) {
+    write(VOICE_LEVELS, &NSString::from_str(&levels_text(levels)));
+}
+
+fn levels_text(levels: &[f32]) -> String {
+    let levels: Vec<_> = levels.iter().map(|l| format!("{l:.1}")).collect();
+    levels.join(" ")
+}
+
+fn levels_in(text: &str) -> Vec<f32> {
+    text.split_whitespace()
+        .filter_map(|l| l.parse().ok())
+        .collect()
 }
 
 /// A menu at `y` that saves with `action`.
@@ -491,7 +520,14 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
 
 #[cfg(test)]
 mod tests {
-    use super::masked;
+    use super::*;
+
+    #[test]
+    fn voice_levels_survive_a_restart() {
+        let levels = [-31.5, -28.0];
+        assert_eq!(levels_in(&levels_text(&levels)), levels);
+        assert!(levels_in("").is_empty());
+    }
 
     #[test]
     fn a_masked_key_shows_only_its_start() {

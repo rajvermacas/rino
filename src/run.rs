@@ -4,11 +4,12 @@ use crate::{
     config::{self, Config},
     hex::{Dictation, Hex},
     judge::Judge,
+    loudness::Usual,
     macos::{
         ax::{self, Focus, Target},
         hud::{self, Click, View},
         inject::{self, Outcome},
-        window,
+        settings, window,
     },
     phrases::{self, Pin, Wake},
     pin, router,
@@ -188,16 +189,17 @@ impl App {
         // Kept while muted, and while the microphone is gone.
         let mut unsent = Draft::default();
         let mut started_in = None;
+        let mut usual = Usual::new(settings::voice_levels());
         loop {
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
             } else {
                 tracing::info!("listening: finish with \"send it now\" to send");
             }
-            let (audio, input) = match resume.take() {
+            let (speech, input) = match resume.take() {
                 Some(r) => {
                     unsent = r.draft;
-                    (Some(r.audio), Some(r.input))
+                    (Some(r.speech), Some(r.input))
                 }
                 None => {
                     hud::idle();
@@ -215,7 +217,13 @@ impl App {
                 };
                 Ok(
                     match listener
-                        .wait_for_message(recognizer, &mut unsent, &mut started_in, audio)
+                        .wait_for_message(
+                            recognizer,
+                            &mut unsent,
+                            &mut started_in,
+                            &mut usual,
+                            speech,
+                        )
                         .await?
                     {
                         wake::Message::Finished { wake, draft } => {
@@ -237,8 +245,10 @@ impl App {
                 }
                 wake = listen => wake,
             };
+            let levels;
             let (wake, draft) = match wake {
                 Ok(Some(heard)) => {
+                    levels = heard.1.as_ref().map_or(&unsent, |(d, _)| d).levels();
                     unsent = Draft::default();
                     heard
                 }
@@ -259,7 +269,7 @@ impl App {
                 }
             };
             let sent = self
-                .handle(wake, draft, started_in.as_ref(), &mut vad)
+                .handle(wake, draft, started_in.as_ref(), &mut vad, &mut usual)
                 .await;
             if let Ok(Some(more)) = sent {
                 tracing::info!("not finished: going on with the message");
@@ -270,6 +280,8 @@ impl App {
             hud::idle();
             match sent {
                 Ok(_) => {
+                    usual.learn(&levels, Instant::now().into_std());
+                    settings::save_voice_levels(usual.levels());
                     self.step(Event::Sent)?;
                     play(Chime::Sent);
                 }
@@ -292,6 +304,7 @@ impl App {
         draft: Option<(Draft, Input)>,
         started_in: Option<&Focus>,
         vad: &mut Silero,
+        usual: &mut Usual,
     ) -> Result<Option<Resume>> {
         let Some(message) = self.take_message(wake, vad).await? else {
             // A pin command: done, with nothing to paste.
@@ -369,7 +382,7 @@ impl App {
                     bail!("canceled");
                 }
                 let overheard = match &mut listener {
-                    Some(l) => l.overhear().await.unwrap_or_else(|e| {
+                    Some(l) => l.overhear(usual).await.unwrap_or_else(|e| {
                         tracing::warn!("clicks only: {e:#}");
                         listener = None;
                         None
@@ -379,18 +392,20 @@ impl App {
                 if matches!(overheard, Some(Overheard::Cancel)) {
                     bail!("canceled by voice");
                 }
-                if let (Some(Overheard::Speech(audio)), Some(_), Some(_)) =
+                if let (Some(Overheard::Speech(speech)), Some(_), Some(_)) =
                     (overheard, &draft, &listener)
                 {
                     return Ok(draft.zip(listener).map(|(draft, listener)| Resume {
                         draft,
-                        audio,
+                        speech,
                         input: listener.into_input(),
                     }));
                 }
                 // Someone talking again may not be finished, so hear them out.
-                let is_talking =
-                    draft.is_some() && listener.as_ref().is_some_and(Listener::is_hearing_speech);
+                let is_talking = draft.is_some()
+                    && listener
+                        .as_ref()
+                        .is_some_and(|l| l.is_hearing_speaker(usual, true));
                 match decision.take() {
                     Some(decision) if !is_talking => break decision,
                     Some(waiting) => {

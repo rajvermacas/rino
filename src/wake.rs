@@ -4,6 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     config::Config,
     hex::Hex,
+    loudness::Usual,
     macos::{
         ax::{self, Focus, Target},
         hud::{self, Click, View},
@@ -14,7 +15,7 @@ use crate::{
     router::Chooser,
     run, setup, sound,
     speech::{Language, Recognizer},
-    vad::{FRAME, Segmenter, Silero},
+    vad::{FRAME, Segmenter, Silero, Utterance},
     writer::{self, Kind, Reading, Scene, State, Step},
 };
 use anyhow::{Result, ensure};
@@ -53,6 +54,8 @@ pub struct Draft {
 #[derive(Debug, PartialEq)]
 struct Clip {
     samples: usize,
+    /// How loud it was said, in dB.
+    level: Option<f32>,
     text: String,
 }
 
@@ -68,6 +71,11 @@ impl Draft {
         while total > max_seconds * RATE && self.clips.len() > 1 {
             total -= self.clips.remove(0).samples;
         }
+    }
+
+    /// How loud each stretch of speech in it was.
+    pub fn levels(&self) -> Vec<f32> {
+        self.clips.iter().filter_map(|c| c.level).collect()
     }
 
     /// Keeps only the first `length` bytes of `text("")`.
@@ -401,13 +409,13 @@ impl Check {
 /// A message that goes on after what sounded like its end.
 pub struct Resume {
     pub draft: Draft,
-    pub audio: Vec<f32>,
+    pub speech: Utterance,
     pub input: Input,
 }
 
 pub enum Overheard {
     Cancel,
-    Speech(Vec<f32>),
+    Speech(Utterance),
 }
 
 /// The microphone, with what it has heard and nobody has looked at yet.
@@ -431,6 +439,24 @@ pub fn is_cancel(text: &str, config: &Config) -> bool {
         .into_iter()
         .chain(config.abort_phrase_variants.iter().map(String::as_str))
         .any(|phrase| sound::strip_suffix(text, phrase) == Some(""))
+}
+
+/// Whether `speech` is too quiet to be the speaker's, which goes into the log.
+fn is_skipped(speech: &Utterance, usual: &mut Usual, in_message: bool) -> bool {
+    let is_skipped = usual.skips(speech, in_message, Instant::now());
+    if is_skipped {
+        let seconds = speech.audio.len() as f32 / RATE as f32;
+        let level = compared(speech.level, usual);
+        tracing::info!("skipped {seconds:.1} s, level {level}");
+    }
+    is_skipped
+}
+
+/// A level next to the usual one, for the log.
+fn compared(level: f32, usual: &Usual) -> String {
+    let usual = usual.level();
+    let usual = usual.map_or("not known yet".into(), |u| format!("{u:.1} dB"));
+    format!("{level:.1} dB, usually {usual}")
 }
 
 /// Holds the microphone open for as long as it exists.
@@ -483,7 +509,7 @@ impl<'a> Listener<'a> {
     }
 
     /// Handles the audio that has arrived. Returns an utterance if one ended.
-    fn poll(&mut self) -> Result<Option<Vec<f32>>> {
+    fn poll(&mut self) -> Result<Option<Utterance>> {
         let Input { mic, audio } = &mut self.input;
         audio.extend(mic.read()?);
         if window::is_away() {
@@ -532,6 +558,12 @@ impl<'a> Listener<'a> {
         self.segmenter.current().is_some()
     }
 
+    /// Whether someone is speaking who isn't too far away to be the speaker.
+    pub fn is_hearing_speaker(&self, usual: &Usual, in_message: bool) -> bool {
+        let level = self.segmenter.current_level();
+        level.is_some_and(|level| !usual.is_distant(level, in_message, Instant::now()))
+    }
+
     /// For commands such as "cancel" and "number two", which are in English.
     async fn transcribe(&self, audio: &[f32]) -> Result<String> {
         match self.recognizer {
@@ -549,7 +581,7 @@ impl<'a> Listener<'a> {
     pub async fn hear(&mut self) -> Result<String> {
         loop {
             if let Some(utterance) = self.poll()? {
-                return self.transcribe(&utterance).await;
+                return self.transcribe(&utterance.audio).await;
             }
             tokio::time::sleep(POLL).await;
         }
@@ -560,7 +592,7 @@ impl<'a> Listener<'a> {
         let deadline = tokio::time::Instant::now() + time;
         while tokio::time::Instant::now() < deadline {
             if let Some(utterance) = self.poll()? {
-                return self.transcribe(&utterance).await.map(Some);
+                return self.transcribe(&utterance.audio).await.map(Some);
             }
             tokio::time::sleep(POLL).await;
         }
@@ -569,28 +601,30 @@ impl<'a> Listener<'a> {
 
     /// What was said, if anything, while a message is on its way. The stop
     /// phrase once more, or a noise, doesn't count.
-    pub async fn overhear(&mut self) -> Result<Option<Overheard>> {
-        let Some(audio) = self.poll()? else {
+    pub async fn overhear(&mut self, usual: &mut Usual) -> Result<Option<Overheard>> {
+        let Some(speech) = self.poll()?.filter(|s| !is_skipped(s, usual, true)) else {
             return Ok(None);
         };
-        let text = self.transcribe(&audio).await?;
+        let text = self.transcribe(&speech.audio).await?;
         if is_cancel(&text, self.config) {
             return Ok(Some(Overheard::Cancel));
         }
         let is_nothing = text.is_empty() || phrases::strip_stop(&text, self.config) == Some("");
-        Ok((!is_nothing).then_some(Overheard::Speech(audio)))
+        Ok((!is_nothing).then_some(Overheard::Speech(speech)))
     }
 
     /// Waits for the stop phrase and returns all that was said before it,
-    /// showing it on screen meanwhile. Starts with `draft` and then `audio`. What
+    /// showing it on screen meanwhile. Starts with `draft` and then `speech`. What
     /// is said stays in `draft` until it is sent, aborted or cleared. `started_in`
-    /// becomes the input that had the keyboard when it began.
+    /// becomes the input that had the keyboard when it began. Speech far below the
+    /// `usual` level is skipped.
     pub async fn wait_for_message(
         &mut self,
         recognizer: &Recognizer,
         draft: &mut Draft,
         started_in: &mut Option<Focus>,
-        mut audio: Option<Vec<f32>>,
+        usual: &mut Usual,
+        mut speech: Option<Utterance>,
     ) -> Result<Message> {
         // With an LLM, a message is sent when the speaker is finished.
         let config = self.config;
@@ -623,10 +657,16 @@ impl<'a> Listener<'a> {
         hud::take_click();
         show(waiting.clone(), false, draft.text(""));
         loop {
-            let utterance = match audio.take() {
-                Some(audio) => Some(audio),
+            let ended = match speech.take() {
+                Some(speech) => Some(speech),
                 None => self.poll()?,
             };
+            let in_message = !draft.clips.is_empty();
+            let has_ended = ended.is_some();
+            let utterance = ended.filter(|s| !is_skipped(s, usual, in_message));
+            // Once loud enough, it stays the speaker's until it ends.
+            let is_speaking = self.is_hearing_speaker(usual, in_message)
+                || was_speaking && self.is_hearing_speech();
             match hud::take_click() {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
@@ -639,9 +679,13 @@ impl<'a> Listener<'a> {
                 }
                 Some(Click::Send) => {
                     // Include what is being said right now.
-                    if let Some(audio) = utterance.as_deref().or(self.segmenter.current()) {
+                    let now = self.segmenter.current().filter(|_| is_speaking);
+                    let now = now.zip(self.segmenter.current_level());
+                    let ended = utterance.as_ref().map(|s| (&s.audio[..], s.level));
+                    if let Some((audio, level)) = ended.or(now) {
                         let clip = Clip {
                             samples: audio.len(),
+                            level: Some(level),
                             text: recognizer.transcribe(audio)?,
                         };
                         draft.add(clip, MAX_DRAFT_SECONDS);
@@ -671,7 +715,6 @@ impl<'a> Listener<'a> {
                 }
                 _ => {}
             }
-            let is_speaking = self.is_hearing_speech();
             if is_speaking && !was_speaking {
                 if draft.clips.is_empty() {
                     *started_in = ax::focus();
@@ -684,8 +727,13 @@ impl<'a> Listener<'a> {
                 is_hex_dictating = self.is_hex_dictating().await;
                 next_refresh = Instant::now() + REFRESH;
             }
-            if was_speaking && !is_speaking && utterance.is_none() {
+            if was_speaking && !is_speaking && !has_ended {
                 tracing::info!("too short, ignored");
+            }
+            if was_speaking && has_ended && utterance.is_none() {
+                // Its first words may be on the panel.
+                show(waiting.clone(), false, draft.text(""));
+                shown.clear();
             }
             was_speaking = is_speaking;
             if is_speaking || utterance.is_some() {
@@ -694,13 +742,14 @@ impl<'a> Listener<'a> {
             if let Some(check) = check.as_mut().filter(|_| is_speaking) {
                 check.quiet_since = Instant::now();
             }
-            if let Some(audio) = utterance {
+            if let Some(Utterance { audio, level, .. }) = utterance {
                 if is_hex_dictating || self.is_hex_dictating().await {
                     show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
                 let quiet_since = Instant::now();
                 let text = recognizer.transcribe(&audio)?;
+                tracing::info!("level {}", compared(level, usual));
                 tracing::info!("heard {:?} {text:?}", settings::language());
                 if text.is_empty() {
                     show(waiting.clone(), false, draft.text(""));
@@ -708,6 +757,7 @@ impl<'a> Listener<'a> {
                 }
                 let clip = |text| Clip {
                     samples: audio.len(),
+                    level: Some(level),
                     text,
                 };
                 match ending(&text, self.config) {
@@ -786,6 +836,7 @@ impl<'a> Listener<'a> {
                     if let Some(rest) = rest {
                         let clip = Clip {
                             samples: 0,
+                            level: None,
                             text: rest.clone(),
                         };
                         draft.add(clip, MAX_DRAFT_SECONDS);
@@ -1058,7 +1109,7 @@ impl<'a> Listener<'a> {
         loop {
             if let Some(utterance) = self.poll()? {
                 checked = false;
-                let text = self.hex.transcribe(&utterance).await?;
+                let text = self.hex.transcribe(&utterance.audio).await?;
                 if let Some(wake) = phrases::match_start(&text, self.config) {
                     return Ok(wake);
                 }
@@ -1101,6 +1152,7 @@ mod tests {
         for n in [1.0, 2.0, 3.0] {
             let clip = Clip {
                 samples: 4 * RATE,
+                level: None,
                 text: format!("part {n}"),
             };
             draft.add(clip, 10);
@@ -1109,6 +1161,7 @@ mod tests {
         assert_eq!(draft.text(""), "part 2 part 3");
         let noise = Clip {
             samples: 60 * RATE,
+            level: None,
             text: String::new(),
         };
         draft.add(noise, 10);

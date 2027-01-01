@@ -1,6 +1,6 @@
 //! Finds stretches of speech, so only those are ever transcribed.
 
-use crate::{audio::RATE, config::VadConfig, onnx};
+use crate::{audio::RATE, config::VadConfig, loudness, onnx};
 use anyhow::{Result, anyhow};
 use ort::{session::Session, value::Tensor};
 use std::collections::VecDeque;
@@ -61,9 +61,19 @@ pub struct Segmenter {
     speech: Option<Speech>,
 }
 
+/// A stretch of speech that has ended.
+pub struct Utterance {
+    pub audio: Vec<f32>,
+    /// How loud its voice is, in dB.
+    pub level: f32,
+    /// How many frames have a voice in them.
+    pub voiced: usize,
+}
+
 struct Speech {
     audio: Vec<f32>,
-    voiced: usize,
+    /// How loud each frame with a voice in it is. The silence around them doesn't count.
+    voiced: Vec<f32>,
     quiet: usize,
     ignored: bool,
 }
@@ -106,7 +116,7 @@ impl Segmenter {
     }
 
     /// Adds a frame. Returns the whole utterance once it has ended.
-    pub fn push(&mut self, frame: &[f32], score: f32) -> Option<Vec<f32>> {
+    pub fn push(&mut self, frame: &[f32], score: f32) -> Option<Utterance> {
         // Ending needs a lower score than starting, so soft syllables don't cut.
         let voiced = score >= self.threshold;
         let quiet = score < self.threshold - 0.15;
@@ -115,7 +125,7 @@ impl Segmenter {
             if voiced {
                 self.speech = Some(Speech {
                     audio: self.preroll.drain(..).flatten().collect(),
-                    voiced: 1,
+                    voiced: vec![loudness::decibels(frame)],
                     quiet: 0,
                     ignored: false,
                 });
@@ -127,20 +137,33 @@ impl Segmenter {
         if !speech.ignored {
             speech.audio.extend(frame);
         }
-        speech.voiced += usize::from(voiced);
+        if voiced {
+            speech.voiced.push(loudness::decibels(frame));
+        }
         speech.quiet = if quiet { speech.quiet + 1 } else { 0 };
         if speech.quiet < self.silence_frames && speech.audio.len() < MAX_AUDIO {
             return None;
         }
         let speech = self.speech.take()?;
-        self.is_brief = speech.voiced < MIN_VOICED;
-        (!speech.ignored && speech.voiced >= self.min_voiced).then_some(speech.audio)
+        let voiced = speech.voiced.len();
+        self.is_brief = voiced < MIN_VOICED;
+        (!speech.ignored && voiced >= self.min_voiced).then(|| Utterance {
+            audio: speech.audio,
+            level: loudness::level(&speech.voiced),
+            voiced,
+        })
     }
 
     /// The utterance in progress, if it isn't being ignored.
     pub fn current(&self) -> Option<&[f32]> {
         let speech = self.speech.as_ref().filter(|s| !s.ignored)?;
         Some(&speech.audio)
+    }
+
+    /// How loud the utterance in progress is so far, in dB.
+    pub fn current_level(&self) -> Option<f32> {
+        let speech = self.speech.as_ref().filter(|s| !s.ignored)?;
+        Some(loudness::level(&speech.voiced))
     }
 
     /// Drops the utterance in progress, including what is still to come.
@@ -168,7 +191,7 @@ mod tests {
         scores
             .iter()
             .filter_map(|&p| s.push(&[p; FRAME], p))
-            .map(|audio| audio.len() / FRAME)
+            .map(|speech| speech.audio.len() / FRAME)
             .collect()
     }
 
@@ -212,6 +235,23 @@ mod tests {
         assert!(feed(&mut s, &[0.9, 0.0, 0.0, 0.0]).is_empty());
         let next = [[0.9; 6].as_slice(), &[0.0; 3]].concat();
         assert_eq!(feed(&mut s, &next).len(), 1);
+    }
+
+    #[test]
+    fn the_level_leaves_out_the_silence_around_the_voice() {
+        let mut s = segmenter();
+        let mut ended = None;
+        for (volume, score) in [(0.0, 0.0), (0.1, 0.9), (0.001, 0.0)] {
+            for _ in 0..6 {
+                ended = ended.or(s.push(&[volume; FRAME], score));
+            }
+            if score > 0.5 {
+                assert!((s.current_level().unwrap() + 20.0).abs() < 0.01);
+            }
+        }
+        let speech = ended.unwrap();
+        assert!((speech.level + 20.0).abs() < 0.01);
+        assert_eq!(speech.voiced, 6);
     }
 
     #[test]

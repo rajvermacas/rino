@@ -2,6 +2,7 @@ mod audio;
 mod config;
 mod hex;
 mod judge;
+mod loudness;
 mod macos;
 mod moonshine;
 mod onnx;
