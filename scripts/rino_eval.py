@@ -507,7 +507,7 @@ def reading_schema() -> dict:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["kind", "what", "ending", "state", "leave_out", "side", "box", "text", "begun"],
+        "required": ["kind", "what", "ending", "state", "why", "leave_out", "side", "box", "text", "begun"],
         "properties": {
             "kind": {
                 "enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"],
@@ -516,6 +516,7 @@ def reading_schema() -> dict:
             "what": {"type": ["string", "null"]},
             "ending": {"type": "string"},
             "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
+            "why": {"type": ["string", "null"]},
             "leave_out": {"type": "array", "items": {"type": "string"}},
             "side": {"type": ["string", "null"]},
             "box": {"type": ["integer", "null"]},

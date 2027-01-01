@@ -64,6 +64,8 @@ pub struct View {
     /// Something is on its way.
     pub is_busy: bool,
     pub text: String,
+    /// A remark below the text.
+    pub why: String,
     pub choices: Vec<String>,
     /// The label of the button that throws the text away.
     pub cancel: &'static str,
@@ -419,12 +421,20 @@ impl Panel {
             text_height = measure();
         }
 
+        let why = NSTextField::wrappingLabelWithString(&NSString::from_str(&view.why), main);
+        why.setSelectable(false);
+        why.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        why.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let why_height = why.sizeThatFits(NSSize::new(inner, f64::MAX)).height;
+        let why_gap = if view.why.is_empty() { 0.0 } else { GAP };
+        let why_room = if view.why.is_empty() { 0.0 } else { why_height };
+
         let choices = ROW * view.choices.len() as f64;
         let choices_gap = if view.choices.is_empty() { 0.0 } else { GAP };
         let height = if is_pill {
             pad * 2.0 + HEADER
         } else {
-            PAD * 2.0 + HEADER + GAP + text_height + choices_gap + choices
+            PAD * 2.0 + HEADER + GAP + text_height + why_gap + why_room + choices_gap + choices
         };
         let content = NSVisualEffectView::initWithFrame(
             NSVisualEffectView::alloc(main),
@@ -510,6 +520,11 @@ impl Panel {
         if !is_pill {
             body.setFrame(rect(PAD, header - GAP - text_height, inner, text_height));
             content.addSubview(&body);
+            if !view.why.is_empty() {
+                let bottom = header - GAP - text_height - why_gap - why_height;
+                why.setFrame(rect(PAD, bottom, inner, why_height));
+                content.addSubview(&why);
+            }
         }
         for (i, choice) in view.choices.iter().enumerate() {
             let button = self.button(main, &format!("{}.  {choice}", i + 1), i as isize);

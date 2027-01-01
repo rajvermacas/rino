@@ -98,6 +98,11 @@ impl Draft {
 
 /// Shows the text so far, or just the pill if no words were recognised yet.
 fn show(status: String, is_live: bool, text: String) {
+    show_why(status, is_live, text, String::new());
+}
+
+/// Like `show`, with the reason why the message isn't sent yet.
+fn show_why(status: String, is_live: bool, text: String, why: String) {
     if text.is_empty() {
         return hud::idle();
     }
@@ -105,6 +110,7 @@ fn show(status: String, is_live: bool, text: String) {
         status,
         is_live,
         text,
+        why,
         cancel: "Clear",
         mute: "Mute",
         can_send: true,
@@ -363,6 +369,14 @@ impl Check {
                 format!("{name} · {} s", left.as_millis().div_ceil(1000))
             }
         }
+    }
+
+    /// Why it isn't sent at once, in the LLM's words. Empty if it is, or if that is unknown.
+    fn why(&self) -> String {
+        let reading = self.reading.as_ref();
+        let reading = reading.filter(|r| matches!(r.state, State::Cut | State::Open));
+        let why = reading.and_then(|r| r.why.as_deref());
+        why.map_or("", str::trim).to_owned()
     }
 
     /// Whether to send the message now.
@@ -874,7 +888,12 @@ impl<'a> Listener<'a> {
                     check.status()
                 };
                 if !is_clicked && status != shown {
-                    show(status.clone(), false, draft.text(""));
+                    let why = if is_doubtful {
+                        String::new()
+                    } else {
+                        check.why()
+                    };
+                    show_why(status.clone(), false, draft.text(""), why);
                     shown = status;
                 }
             }

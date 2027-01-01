@@ -42,7 +42,7 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "escape" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "escape" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "why": string | null, "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
@@ -55,6 +55,8 @@ state - are they done speaking? Look at how the last sentence ends, not at how g
 "cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait. Also when the whole, with misheard words put right, makes no sense to anyone: loose remarks that have nothing to do with each other, or only the way into a point that is still missing, such as what it is not about or what they are going to talk about.
 "open": the last sentence is whole, but it only leads up to something they have clearly announced and not said yet.
 "done": everything else. When in doubt, "done". An answer, a choice, a yes, or a no to something the reader did or said is whole, however short.
+
+why - only when the state is "cut" or "open": tell the speaker what you are still waiting for, in plain English and at most 12 words, naming the words of theirs that made you think so. Otherwise null.
 
 leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
 
@@ -118,6 +120,9 @@ pub struct Reading {
     pub kind: Kind,
     pub what: Option<String>,
     pub state: State,
+    /// What is still missing, for the speaker, if it is cut off or may go on.
+    #[serde(default)]
+    pub why: Option<String>,
     #[serde(default)]
     leave_out: Vec<String>,
     /// The words that ask for a side chat.
@@ -312,13 +317,15 @@ fn reading_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind", "what", "ending", "state", "leave_out", "side", "box", "text", "begun"],
+        "required": ["kind", "what", "ending", "state", "why", "leave_out", "side", "box", "text", "begun"],
         "properties": {
             "kind": {"enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"], "type": "string"},
             "what": {"type": ["string", "null"]},
             // Unused: writing it down first makes the LLM judge the state better.
             "ending": {"type": "string"},
             "state": {"enum": ["cut", "open", "done", "send"], "type": "string"},
+            // After the state, so that it explains the decision and doesn't change it.
+            "why": {"type": ["string", "null"]},
             "leave_out": {"type": "array", "items": {"type": "string"}},
             "side": {"type": ["string", "null"]},
             "box": {"type": ["integer", "null"]},
@@ -632,6 +639,7 @@ mod tests {
                 kind: Kind::Message,
                 what: None,
                 state: State::Done,
+                why: None,
                 text: None,
                 leave_out: vec![part.into()],
                 side: None,
