@@ -50,9 +50,9 @@ If the input has step true, it is one step of a request: never "steps".
 
 state - are they done speaking? Look at how the last sentence ends, not at how good the message is. People speak loosely: they ramble, repeat themselves, start over, change the subject and leave earlier sentences broken. None of that makes a message unfinished. You don't see the conversation, so the reader may well know what "it" or "the other one" is, and misheard words hide a sense that was there: that isn't for you to judge.
 "send": they told you, in any words, to send it or that they are finished. This holds even if the words before it end in the middle or make no sense. It has to be said to you about this message, not be part of what the reader should do or know.
-"cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait. Also when the whole, with misheard words put right, makes no sense to anyone: loose remarks that have nothing to do with each other, or a remark that only says what something is not about, or what they are going to talk about, without the point itself.
+"cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait. Also when the whole, with misheard words put right, makes no sense to anyone: loose remarks that have nothing to do with each other, or only the way into a point that is still missing, such as what it is not about or what they are going to talk about.
 "open": the last sentence is whole, but it only leads up to something they have clearly announced and not said yet.
-"done": everything else. When in doubt, "done".
+"done": everything else. When in doubt, "done". An answer, a choice, a yes, or a no to something the reader did or said is whole, however short.
 
 leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
 
