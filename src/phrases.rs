@@ -127,18 +127,30 @@ pub fn strip_mute(text: &str) -> Option<&str> {
     .find(|rest| is_sentence_start(text, rest.len()))
 }
 
-/// Whether "unmute" is all that was said.
+/// Whether "unmute" is all that was said. By its sound alone, "on mute" is the same.
 pub fn is_unmute(text: &str) -> bool {
+    let letters = |text: &str| -> String {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let said = letters(text);
     [
         "unmute",
         "unmute rino",
         "unmute yourself",
         "unmute the mic",
         "unmute it",
+        "unmute now",
+        "unmute please",
     ]
     .iter()
-    .filter_map(|phrase| sound::strip_suffix(text, phrase))
-    .any(|rest| without_lead_in(rest).is_empty())
+    .filter_map(|phrase| said.strip_suffix(&letters(phrase)))
+    .any(|before| {
+        matches!(
+            before,
+            "" | "yeah" | "yes" | "okay" | "ok" | "please" | "now"
+        )
+    })
 }
 
 /// Drops the "yeah" of "yeah, send it now".
@@ -409,7 +421,13 @@ mod tests {
 
     #[test]
     fn unmute_must_be_all_that_is_said() {
-        for text in ["Unmute.", "Okay, unmute...", "Unmute yourself.", "Un-mute"] {
+        for text in [
+            "Unmute.",
+            "Okay, unmute...",
+            "Unmute yourself.",
+            "Un-mute",
+            "Unmute, please.",
+        ] {
             assert!(is_unmute(text), "{text}");
         }
         for text in [
@@ -418,6 +436,8 @@ mod tests {
             "Unmute the video.",
             "Can you unmute?",
             "You're on mute.",
+            "On mute.",
+            "In mute.",
             "One minute.",
             "I knew it...",
             "You moved.",

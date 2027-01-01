@@ -80,12 +80,17 @@ async fn until_asked_to_unmute(
     let Some(recognizer) = recognizer else {
         return std::future::pending().await;
     };
+    let mut has_warned = false;
     loop {
         if hud::is_muted() && !window::is_away() {
             match hear_unmute(config, hex, recognizer, vad).await {
                 Ok(true) => return,
                 Ok(false) => {}
-                Err(e) => tracing::warn!("can't hear \"unmute\": {e:#}"),
+                Err(e) if !has_warned => {
+                    tracing::warn!("can't hear \"unmute\": {e:#}");
+                    has_warned = true;
+                }
+                Err(_) => {}
             }
         }
         sleep(Duration::from_secs(1)).await;
@@ -243,6 +248,42 @@ impl App {
         result
     }
 
+    /// Returns once Rino should listen again, or learn sounds. `unsent` stays, unless the
+    /// user clears it.
+    async fn stay_muted(&self, unsent: &mut Draft, vad: &mut Silero) {
+        tracing::info!("not listening, muted: {}", hud::is_muted());
+        hud::muted(unsent.text(""));
+        {
+            let recognizer = self.recognizer.as_ref();
+            let asked = until_asked_to_unmute(&self.config, &self.hex, recognizer, vad);
+            let mut asked = pin!(asked);
+            loop {
+                tokio::select! {
+                    () = until_paused(false) => break,
+                    () = &mut asked => {
+                        tracing::info!("unmuted by voice");
+                        hud::unmute();
+                        break;
+                    }
+                    () = until_taught() => break,
+                    () = until_cleared() => {
+                        tracing::info!("cleared while muted");
+                        *unsent = Draft::default();
+                        hud::muted(String::new());
+                    }
+                }
+            }
+        }
+        // Or else it hardly notices a short word after "unmute".
+        vad.forget();
+        // Clicked at the same moment as Unmute.
+        if hud::take_cancel() {
+            tracing::info!("cleared while muted");
+            *unsent = Draft::default();
+        }
+        tracing::info!("listening again");
+    }
+
     async fn listen_forever(&mut self) -> Result<()> {
         let mut vad = Silero::new()?;
         let mut resume: Option<Resume> = None;
@@ -305,30 +346,7 @@ impl App {
             let wake: Result<_> = tokio::select! {
                 biased;
                 () = until_paused(true) => {
-                    tracing::info!("not listening, muted: {}", hud::is_muted());
-                    // A click from before is not about the text shown now.
-                    hud::take_click();
-                    hud::muted(unsent.text(""));
-                    let recognizer = self.recognizer.as_ref();
-                    let mut asked =
-                        pin!(until_asked_to_unmute(&self.config, &self.hex, recognizer, &mut vad));
-                    loop {
-                        tokio::select! {
-                            () = until_paused(false) => break,
-                            () = &mut asked => {
-                                tracing::info!("unmuted by voice");
-                                hud::unmute();
-                                break;
-                            }
-                            () = until_taught() => break,
-                            () = until_cleared() => {
-                                tracing::info!("cleared while muted");
-                                unsent = Draft::default();
-                                hud::muted(String::new());
-                            }
-                        }
-                    }
-                    tracing::info!("listening again");
+                    self.stay_muted(&mut unsent, &mut vad).await;
                     continue;
                 }
                 () = until_taught() => continue,
