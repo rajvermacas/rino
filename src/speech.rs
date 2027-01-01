@@ -26,6 +26,8 @@ pub enum Language {
 
 /// Anything longer is more than a sound.
 const LONGEST_SOUND: usize = RATE * 4;
+/// Speech that may be just "mute", with the silence around it.
+const LONGEST_MUTE: usize = RATE * 5 / 2;
 
 /// TinyASR for one language.
 struct Tiny {
@@ -106,7 +108,13 @@ impl Recognizer {
             // It is needed as soon as the speaker pauses.
             self.cohere.prepare();
         }
-        tiny.write(samples, &self.expected)
+        // Its soft end is easily missed. In a longer sentence, this would put in a "mute"
+        // that nobody said.
+        let mut expected = self.expected.clone();
+        if tiny.language == Language::English && samples.len() < LONGEST_MUTE {
+            expected.push("mute".into());
+        }
+        tiny.write(samples, &expected)
     }
 
     /// Whether this is only the wish to be unmuted. The big model never runs for it, and

@@ -848,6 +848,12 @@ impl<'a> Listener<'a> {
                         end(&mut check, Fate::Canceled);
                         return Ok(Message::Aborted);
                     }
+                    if phrases::strip_mute(&rough) == Some("") {
+                        tracing::info!("heard mute early: {rough:?}");
+                        // The caller sees this and drops the listener.
+                        hud::mute();
+                        continue;
+                    }
                     if recognizer.is_sound(&audio, &rough)? {
                         tracing::info!("ignored a sound, level {}", compared(level, usual));
                         show(waiting.clone(), false, draft.text(""));
