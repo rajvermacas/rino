@@ -19,10 +19,16 @@ use objc2_foundation::{
     NSBundle, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
     NSUserDefaults,
 };
-use std::{cell::RefCell, sync::OnceLock};
+use std::{
+    cell::RefCell,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 298.0;
+const HEIGHT: f64 = 378.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -55,6 +61,9 @@ static KEY_NAME: OnceLock<String> = OnceLock::new();
 
 /// How loud the speaker was in the newest messages, in dB.
 const VOICE_LEVELS: &str = "VoiceLevels";
+
+/// Whether the button to teach Rino was clicked.
+static TEACH: AtomicBool = AtomicBool::new(false);
 
 struct Settings {
     window: Retained<NSWindow>,
@@ -95,6 +104,12 @@ define_class!(
         #[unsafe(method(save:))]
         fn save_action(&self, _: Option<&NSObject>) {
             save();
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(teach:))]
+        fn teach_action(&self, _: Option<&NSObject>) {
+            TEACH.store(true, Ordering::Relaxed);
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -274,6 +289,16 @@ fn write(setting: &str, value: &NSString) {
     }
 }
 
+/// Whether the speaker wants to teach Rino their sounds, from any thread.
+pub fn wants_to_teach() -> bool {
+    TEACH.load(Ordering::Relaxed)
+}
+
+/// Like `wants_to_teach`, and forgets it.
+pub fn take_wish_to_teach() -> bool {
+    TEACH.swap(false, Ordering::Relaxed)
+}
+
 /// How loud the speaker was in the newest messages, the oldest first.
 pub fn voice_levels() -> Vec<f32> {
     let key = NSString::from_str(VOICE_LEVELS);
@@ -417,6 +442,12 @@ impl Settings {
         let inner = WIDTH - PAD * 2.0;
         let key = key_field(main, 78.0);
         let labels = [
+            heading(main, "Your sounds", 340.0),
+            small_print(
+                main,
+                "Teaches Rino to ignore your coughs, “hmm” and the like. English only.",
+                312.0,
+            ),
             heading(main, "Language", 260.0),
             small_print(
                 main,
@@ -461,6 +492,16 @@ impl Settings {
             )
         };
         button.setKeyEquivalent(&NSString::from_str("\r"));
+        // SAFETY: the target implements the action and is kept in `Settings`.
+        let teach = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Teach Rino…"),
+                Some(target.as_ref()),
+                Some(sel!(teach:)),
+                main,
+            )
+        };
+        teach.setFrame(rect(WIDTH - PAD - 120.0, 333.0, 120.0, 32.0));
         let version = NSTextField::labelWithString(&NSString::from_str(&version()), main);
         version.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         version.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -471,6 +512,7 @@ impl Settings {
             for label in &labels {
                 content.addSubview(label);
             }
+            content.addSubview(&teach);
             content.addSubview(&language);
             content.addSubview(&model);
             content.addSubview(&effort);

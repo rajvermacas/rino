@@ -2,7 +2,14 @@
 //! words while somebody speaks. English that is over is written by Cohere, which is big but
 //! makes fewer mistakes. Only the models of the chosen language are in memory.
 
-use crate::{audio::RATE, cohere::OnDemand, config::Config, macos::settings, romanize};
+use crate::{
+    audio::RATE,
+    cohere::OnDemand,
+    config::Config,
+    macos::settings,
+    romanize,
+    sounds::{Example, Print, Sounds, Told},
+};
 use anyhow::{Result, anyhow};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription};
@@ -16,6 +23,9 @@ pub enum Language {
     English,
     Hindi,
 }
+
+/// Anything longer is more than a sound.
+const LONGEST_SOUND: usize = RATE * 4;
 
 /// TinyASR for one language.
 struct Tiny {
@@ -64,6 +74,8 @@ impl Tiny {
 pub struct Recognizer {
     tiny: Mutex<Tiny>,
     cohere: OnDemand,
+    /// The speaker's sounds that are no words.
+    sounds: Mutex<Sounds>,
     /// The phrases that TinyASR favours when audio is unclear.
     expected: Vec<String>,
 }
@@ -82,6 +94,7 @@ impl Recognizer {
         Ok(Self {
             tiny: Mutex::new(Tiny::new(settings::language())?),
             cohere: OnDemand::default(),
+            sounds: Mutex::new(Sounds::load()),
             expected,
         })
     }
@@ -94,6 +107,31 @@ impl Recognizer {
             self.cohere.prepare();
         }
         tiny.write(samples, &self.expected)
+    }
+
+    /// Whether this is one of the speaker's sounds without words, such as a cough. `rough`
+    /// is what `draft` made of it: with words in it, it is none.
+    pub fn is_sound(&self, samples: &[f32], rough: &str) -> Result<bool> {
+        let is_possible = rough.is_empty() && samples.len() < LONGEST_SOUND;
+        Ok(is_possible && self.sounds().is_ready() && {
+            let print = self.print(samples)?;
+            self.sounds().has(&print)
+        })
+    }
+
+    pub fn print(&self, samples: &[f32]) -> Result<Print> {
+        self.cohere.print(samples)
+    }
+
+    /// Learns the speaker's sounds and words. Returns how well it tells them apart.
+    pub fn learn(&self, examples: Vec<Example>) -> Result<Told> {
+        let mut sounds = self.sounds();
+        sounds.learn(examples)?;
+        Ok(sounds.check())
+    }
+
+    fn sounds(&self) -> MutexGuard<'_, Sounds> {
+        self.sounds.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Transcribes 16 kHz mono audio. Hindi comes out in English letters.

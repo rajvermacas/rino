@@ -649,6 +649,15 @@ impl<'a> Listener<'a> {
         self.hex.is_dictating().await.unwrap_or(false)
     }
 
+    /// The sound of the next thing said, if it has ended by now.
+    pub async fn next_utterance(&mut self) -> Result<Option<Vec<f32>>> {
+        let utterance = self.poll()?;
+        if utterance.is_none() {
+            tokio::time::sleep(POLL).await;
+        }
+        Ok(utterance.map(|u| u.audio))
+    }
+
     /// The next thing said, as text.
     pub async fn hear(&mut self) -> Result<String> {
         loop {
@@ -830,12 +839,18 @@ impl<'a> Listener<'a> {
                 }
                 let quiet_since = Instant::now();
                 // The small model is enough to hear this, so the big one never runs for it.
-                if settings::language() == Language::English
-                    && phrases::is_abort(&recognizer.draft(&audio)?, self.config)
-                {
-                    tracing::info!("canceled by the rough words");
-                    end(&mut check, Fate::Canceled);
-                    return Ok(Message::Aborted);
+                if settings::language() == Language::English {
+                    let rough = recognizer.draft(&audio)?;
+                    if phrases::is_abort(&rough, self.config) {
+                        tracing::info!("canceled by the rough words");
+                        end(&mut check, Fate::Canceled);
+                        return Ok(Message::Aborted);
+                    }
+                    if recognizer.is_sound(&audio, &rough)? {
+                        tracing::info!("ignored a sound, level {}", compared(level, usual));
+                        show(waiting.clone(), false, draft.text(""));
+                        continue;
+                    }
                 }
                 let text = recognizer.transcribe(&audio)?;
                 tracing::info!("level {}", compared(level, usual));

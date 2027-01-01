@@ -1,7 +1,7 @@
 //! Cohere Transcribe 2 Nano, which writes down English speech that is over.
 //! It takes hundreds of MB, so it is only in memory around the time that somebody speaks.
 
-use crate::{audio::RATE, mel::Features, onnx};
+use crate::{audio::RATE, mel::Features, onnx, sounds::Print};
 use anyhow::{Context, Result, anyhow};
 use half::f16;
 use ort::{
@@ -59,6 +59,24 @@ impl OnDemand {
 
     pub fn transcribe(&self, audio: &[f32]) -> Result<String> {
         self.with(|model| model.transcribe(audio))
+    }
+
+    /// What it makes of a short sound, to compare it with others.
+    pub fn print(&self, audio: &[f32]) -> Result<Print> {
+        self.with(|model| {
+            let Some((shape, values)) = model.listen(audio)? else {
+                return Ok(Print::new());
+            };
+            let size = shape.last().map_or(1, |size| (*size).max(1) as usize);
+            let moments = values.len() / size;
+            let mut print = vec![0.0; size];
+            for moment in values.chunks_exact(size) {
+                for (sum, value) in print.iter_mut().zip(moment) {
+                    *sum += value / moments as f32;
+                }
+            }
+            Ok(print)
+        })
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut Cohere) -> Result<T>) -> Result<T> {
@@ -203,12 +221,14 @@ impl Cohere {
         Ok(text)
     }
 
-    fn write(&mut self, audio: &[f32]) -> Result<String> {
+    /// What the sound is like at each moment, and the shape of that. Nothing if it is too
+    /// short.
+    fn listen(&mut self, audio: &[f32]) -> Result<Option<(Vec<i64>, Vec<f32>)>> {
         let features = self.features.of(audio);
         let count = features.len() / Features::SIZE;
         // With less, there is nothing to tell apart.
         if count < 3 {
-            return Ok(String::new());
+            return Ok(None);
         }
         let features = Tensor::from_array(([1, count, Features::SIZE], features))?;
         let mut encoded = self
@@ -217,8 +237,15 @@ impl Cohere {
         let encoded = encoded.remove("last_hidden_state").context("no sound")?;
         // The GPU works with half the digits.
         let (shape, values) = encoded.try_extract_tensor::<f16>()?;
-        let values: Vec<f32> = values.iter().map(|v| v.to_f32()).collect();
-        let encoded = Tensor::from_array((shape.to_vec(), values))?;
+        let values = values.iter().map(|v| v.to_f32()).collect();
+        Ok(Some((shape.to_vec(), values)))
+    }
+
+    fn write(&mut self, audio: &[f32]) -> Result<String> {
+        let Some(encoded) = self.listen(audio)? else {
+            return Ok(String::new());
+        };
+        let encoded = Tensor::from_array(encoded)?;
 
         let mut past = Vec::new();
         for layer in 0..LAYERS {

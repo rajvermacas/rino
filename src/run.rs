@@ -15,6 +15,7 @@ use crate::{
     pin, router,
     speech::Recognizer,
     state::{Event, State},
+    teach,
     vad::Silero,
     wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
@@ -54,6 +55,13 @@ fn play(chime: Chime) {
 /// or while nobody is at the screen: it would take any voice in the room for a message.
 async fn until_paused(paused: bool) {
     while (hud::is_muted() || window::is_away()) != paused {
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Waits until the speaker wants to teach Rino their sounds.
+async fn until_taught() {
+    while !settings::wants_to_teach() {
         sleep(Duration::from_millis(100)).await;
     }
 }
@@ -191,6 +199,14 @@ impl App {
         let mut started_in = None;
         let mut usual = Usual::new(settings::voice_levels());
         loop {
+            if settings::take_wish_to_teach()
+                && let Some(recognizer) = &self.recognizer
+            {
+                tracing::info!("learning the speaker's sounds");
+                let taught = teach::teach(&self.config, &self.hex, recognizer, &mut vad).await;
+                let text = taught.unwrap_or_else(|e| format!("That didn't work: {e:#}"));
+                hud::notice("Your sounds", text);
+            }
             if self.config.require_start_phrase {
                 tracing::info!("listening: say {:?} to start", self.config.start_phrase);
             } else {
@@ -239,10 +255,14 @@ impl App {
                 () = until_paused(true) => {
                     tracing::info!("not listening, muted: {}", hud::is_muted());
                     hud::muted(unsent.text(""));
-                    until_paused(false).await;
+                    tokio::select! {
+                        () = until_paused(false) => {}
+                        () = until_taught() => {}
+                    }
                     tracing::info!("listening again");
                     continue;
                 }
+                () = until_taught() => continue,
                 wake = listen => wake,
             };
             let levels;
