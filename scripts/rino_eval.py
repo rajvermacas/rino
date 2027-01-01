@@ -128,15 +128,32 @@ def extract_json_value(text: str):
 # Speech this soon after a message was sent may be the rest of it.
 SOON_S = 8.0
 
-LINE_RE = re.compile(r"(\S+)\s+INFO (rino::wake|rino::run): (.*)")
+LINE_RE = re.compile(r"(\S+)\s+INFO (rino::wake|rino::run|rino::writer): (.*)")
 HEARD_RE = re.compile(r'heard (?:English|Hindi) "(.*)"$')
 READING_STATE_RE = re.compile(r"Reading \{.*state: (\w+).*\} after")
 
 
+def read_request(message: str) -> dict | None:
+    """What Rino asked the LLM about a pause, and its answer. Not for steps of a request."""
+    if not message.startswith("asked {"):
+        return None
+    try:
+        asked = json.loads(message.removeprefix("asked "))
+    except ValueError:
+        return None
+    is_reading = asked.get("task") == "read" and isinstance(asked.get("input"), dict)
+    return asked if is_reading and not asked["input"].get("step") else None
+
+
 def parse_logs(log_paths: list[Path]):
-    """Return sessions; each session is a list of ('heard'|'reading'|'sent'|'cleared', data)."""
+    """Return sessions; each session is a list of events: kind, data, time, log, request.
+
+    The kind is heard, reading, sent or cleared. Only a reading has a request, and only
+    from Rino versions that log what they ask the LLM.
+    """
     sessions = []
     events = []
+    request = None
     for p in log_paths:
         if not p.exists():
             continue
@@ -146,7 +163,10 @@ def parse_logs(log_paths: list[Path]):
             if not m:
                 continue
             ts, mod, msg = m.groups()
-            if mod == "rino::wake":
+            if mod == "rino::writer":
+                asked = read_request(msg)
+                request = asked or request
+            elif mod == "rino::wake":
                 if msg.startswith("speech began"):
                     began = ts
                     continue
@@ -154,23 +174,24 @@ def parse_logs(log_paths: list[Path]):
                 if hm:
                     text = hm.group(1)
                     if text.strip():
-                        events.append(("heard", text.strip(), began or ts, p.name))
+                        events.append(("heard", text.strip(), began or ts, p.name, None))
                     began = None
                     continue
                 rm = READING_STATE_RE.match(msg)
                 if rm:
-                    events.append(("reading", rm.group(1), ts, p.name))
+                    events.append(("reading", rm.group(1), ts, p.name, request))
+                    request = None
                     continue
                 if msg.startswith("sent after"):
-                    events.append(("sent", "auto", ts, p.name))
+                    events.append(("sent", "auto", ts, p.name, None))
                     sessions.append(events)
                     events = []
                 elif msg.startswith("sent by click"):
-                    events.append(("sent", "click", ts, p.name))
+                    events.append(("sent", "click", ts, p.name, None))
                     sessions.append(events)
                     events = []
                 elif msg.startswith("cleared"):
-                    events.append(("cleared", "", ts, p.name))
+                    events.append(("cleared", "", ts, p.name, None))
                     sessions.append(events)
                     events = []
             else:
@@ -190,7 +211,7 @@ def seconds_between(a: str, b: str) -> float:
 def message_soon_after(sessions: list[list], sent: str) -> dict | None:
     """What the speaker said right after a message went off by itself."""
     for events in sessions:
-        heard = [(data, ts) for kind, data, ts, _ in events if kind == "heard"]
+        heard = [(data, ts) for kind, data, ts, *_ in events if kind == "heard"]
         if heard:
             gap = seconds_between(sent, heard[0][1])
             text = " ".join(data for data, _ in heard)
@@ -225,7 +246,7 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
     seen = set()
     for session_no, events in enumerate(sessions):
         heard = []
-        for i, (kind, data, ts, source) in enumerate(events):
+        for i, (kind, data, ts, source, request) in enumerate(events):
             if kind == "heard":
                 heard.append(data)
                 continue
@@ -242,7 +263,7 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
             next_message = None
             next_heard = ""
             for j in range(i + 1, len(events)):
-                k2, d2, _, _ = events[j]
+                k2, d2, *_ = events[j]
                 if k2 == "heard":
                     next_heard = d2
                     after = f'speaker went on to say: "{d2}"'
@@ -270,6 +291,7 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
                     "after": after,
                     "next_heard": next_heard,
                     "next_message": next_message,
+                    "request": request,
                 }
             )
     return out
@@ -503,7 +525,20 @@ def reading_schema() -> dict:
     }
 
 
-def ask_open_code(prompt: str, text: str, model: str, effort: str, timeout: int = 30):
+def input_of(case: dict) -> dict:
+    """What the LLM gets for a case: what Rino really sent, or a plain window without that."""
+    if case.get("request"):
+        return case["request"]["input"]
+    return {
+        "said": case["text"],
+        "boxes": {"1": "Ask anything"},
+        "app": "OpenCode",
+        "window": "OpenCode",
+        "apps": ["OpenCode", "Safari"],
+    }
+
+
+def ask_open_code(prompt: str, case: dict, model: str, effort: str, timeout: int = 30):
     body = json.dumps(
         {
             "model": model,
@@ -517,15 +552,7 @@ def ask_open_code(prompt: str, text: str, model: str, effort: str, timeout: int 
                 {"role": "system", "content": prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(
-                        {
-                            "said": text,
-                            "boxes": {"1": "Ask anything"},
-                            "app": "OpenCode",
-                            "window": "OpenCode",
-                            "apps": ["OpenCode", "Safari"],
-                        }
-                    ),
+                    "content": json.dumps(input_of(case)),
                 },
             ],
         }
@@ -623,7 +650,7 @@ def cmd_run(args):
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
                 results = list(
                     ex.map(
-                        lambda c: ask_open_code(prompt, c["text"], args.model, args.effort),
+                        lambda c: ask_open_code(prompt, c, args.model, args.effort),
                         cases,
                     )
                 )
@@ -735,7 +762,7 @@ def cmd_compare(args):
     prompts = {"old": old, "new": new}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
         answers = list(
-            ex.map(lambda j: ask_open_code(prompts[j[1]], j[2]["text"], args.model, args.effort), jobs)
+            ex.map(lambda j: ask_open_code(prompts[j[1]], j[2], args.model, args.effort), jobs)
         )
     failed = sum(bool(err) for _, _, err in answers)
     if failed:

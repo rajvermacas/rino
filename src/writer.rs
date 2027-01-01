@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const PROMPT: &str = "\
@@ -459,6 +459,41 @@ async fn ask_for(
 ) -> Result<String> {
     let model = settings::model();
     let effort = accepted_effort(model, settings::effort());
+    let started = Instant::now();
+    let answer = post(config, prompt, input, schema, model, effort).await;
+    let task = match prompt {
+        READ => "read",
+        PLAN => "plan",
+        CHOOSE => "choose",
+        _ => "write",
+    };
+    // `scripts/rino_eval.py collect` makes test cases of these lines.
+    let request = json!({
+        "task": task,
+        "version": settings::version(),
+        "model": model,
+        "effort": effort,
+        "input": json_or_text(input),
+        "answer": answer.as_deref().ok().map(json_or_text),
+        "error": answer.as_ref().err().map(|e| format!("{e:#}")),
+        "ms": started.elapsed().as_millis() as u64,
+    });
+    tracing::info!("asked {request}");
+    answer
+}
+
+fn json_or_text(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| text.into())
+}
+
+async fn post(
+    config: &LlmConfig,
+    prompt: &str,
+    input: &str,
+    schema: Option<Value>,
+    model: &str,
+    effort: &str,
+) -> Result<String> {
     let mut body = json!({
         "model": model,
         "reasoning_effort": effort,

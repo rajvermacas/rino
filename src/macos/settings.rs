@@ -356,7 +356,7 @@ fn save_key(name: &str, typed: &str) -> anyhow::Result<()> {
 }
 
 /// From the app's Info.plist, where `scripts/bundle.sh` puts it.
-fn version() -> String {
+pub fn version() -> String {
     let key = NSString::from_str("CFBundleShortVersionString");
     NSBundle::mainBundle()
         .objectForInfoDictionaryKey(&key)

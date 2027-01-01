@@ -56,6 +56,11 @@ full transcript so far, timestamp, what Rino predicted, and what happened
 after (speaker continued / auto-sent / clicked Send / cleared). Deduplicated
 by transcript text.
 
+Rino logs each request to the LLM as `asked {...}`: task, version, model, effort, input,
+answer, error and time. A case keeps the one for its pause in `request`, and `run` and
+`compare` send the same app, window, boxes and apps again. Older cases have none and get
+a plain OpenCode window.
+
 ### 2. Label with Claude Code CLI (replaces human review)
 
 ```sh

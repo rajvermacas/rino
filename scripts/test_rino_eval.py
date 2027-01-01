@@ -46,6 +46,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(e.label_by_click(clicked)["state"], "done")
         self.assertIsNone(clicked["next_message"])
 
+    def test_a_case_keeps_what_rino_asked(self):
+        given = {"said": "Hello.", "boxes": {"1": "Note"}, "app": "Notes", "window": "Work", "apps": []}
+        lines = [
+            'heard English "Hello."',
+            {"task": "read", "model": "m", "input": given, "answer": {"state": "done"}},
+            "Reading { kind: Message, state: Done, text: None } after 1s",
+            'heard English "Open it."',
+            {"task": "read", "input": given | {"said": "open it", "step": True}},
+            "Reading { kind: Open, state: Done, text: None } after 1s",
+        ]
+        log = ""
+        for i, line in enumerate(lines):
+            module = "wake"
+            if isinstance(line, dict):
+                module, line = "writer", "asked " + e.json.dumps(line)
+            log += f"2026-01-01T10:00:0{i}.000000Z  INFO rino::{module}: {line}\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Rino.log"
+            path.write_text(log)
+            case, step = e.collect_candidates([path])
+        self.assertEqual(case["request"]["answer"], {"state": "done"})
+        self.assertEqual(e.input_of(case), given)
+        self.assertIsNone(step["request"])
+        self.assertEqual(e.input_of(step)["said"], "Hello. Open it.")
+
     def test_a_renamed_log_gives_no_new_cases(self):
         first, again = self.collect(), self.collect("Rino.previous.log")
         self.assertEqual(e.merge_cases(first, again), first)

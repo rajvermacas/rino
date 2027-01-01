@@ -100,7 +100,8 @@ Certificate > Code Signing.
 
 Audio stays on this Mac and is never written to disk. TinyASR, a set of small models
 inside Rino, turns it into text; Rino keeps the text of up to 30 minutes of unsent
-speech in memory. What it hears and where it types it is also logged on this Mac, in
+speech in memory. What it hears, where it types it, and all it asks the LLM with the
+answers, such as window titles and names of text boxes, is also logged on this Mac, in
 `~/Library/Logs/Rino.log` and, for the launch before, `Rino.previous.log`, readable
 only by you. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
