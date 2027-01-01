@@ -1,6 +1,9 @@
 //! Paste into a target, press Return, and put the clipboard back.
 
-use super::{ax::Target, window};
+use super::{
+    ax::{Focus, Target},
+    window,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 use core_graphics::{
     event::{CGEvent, CGEventFlags, CGEventTapLocation, CGKeyCode, KeyCode},
@@ -91,6 +94,13 @@ pub fn wait_for_clipboard() {
     while lent().is_some() {
         sleep(Duration::from_millis(50));
     }
+}
+
+/// Presses Esc in `window`, unless another one is in front by now.
+pub fn escape(window: &Focus) -> Result<()> {
+    let _sending = sending();
+    ensure!(window.has_keyboard(), "another window is in front now");
+    press(KeyCode::ESCAPE, CGEventFlags::empty())
 }
 
 fn press(key: CGKeyCode, flags: CGEventFlags) -> Result<()> {

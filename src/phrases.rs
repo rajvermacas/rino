@@ -421,6 +421,8 @@ mod tests {
             assert!(is_abort(text, &c), "{text}");
         }
         for text in [
+            "Cancel side chat.",
+            "Press escape to cancel the side chat.",
             "Don't clear the prompt.",
             "Add a button to cancel the prompt",
             "Clear the prompt box first.",

@@ -26,12 +26,13 @@ Web address, \"example dot org slash help\" -> example.org/help";
 const PLAN: &str = r#"You split a spoken request to a voice app on a Mac into steps. Speech recognition may have misheard words, so correct names of apps, sites and well-known things.
 Answer only with JSON: {"steps": [...]}. Each step is one of:
 {"site": "https://..."} goes to a website. Use the real address. Only for websites that are named.
-{"do": "..."} is one action in the window in front then: open an app, click one thing, or write into one box. Use the speaker's words, but make each step clear by itself, without "it" or "one of them".
+{"do": "..."} is one action in the window in front then: open an app, click one thing, press Escape, or write into one box. Use the speaker's words, but make each step clear by itself, without "it" or "one of them".
 A search is one step, not a click and a typing. Leave out opening a browser if a website follows and no browser is named. Never add steps that were not asked for.
 "open Chrome, go to wikipedia and look up tigers" -> {"steps":[{"do":"open Chrome"},{"site":"https://www.wikipedia.org"},{"do":"search for tigers"}]}
 "open Reddit and look for cat pictures" -> {"steps":[{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]}
 "search for jazz and play one of them" -> {"steps":[{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]}
-"start a new chat and ask how tides work" -> {"steps":[{"do":"start a new chat"},{"do":"ask how tides work"}]}"#;
+"start a new chat and ask how tides work" -> {"steps":[{"do":"start a new chat"},{"do":"ask how tides work"}]}
+"close the side chat and ask it to check the logs" -> {"steps":[{"do":"press Escape to close the side chat"},{"do":"ask it to check the logs"}]}"#;
 /// It says what each answer is for and leaves the judgement to the LLM. Lists of phrases
 /// did no better in tests, and a wrong rule among them made it ignore closing words.
 const READ: &str = r#"You sit between a speaker and the text boxes on their screen, like a good human typist. They dictate freely, usually a message for an AI assistant in one of the boxes, and pause to think. At each pause you get all they have said so far for this message, the app and window in front, its boxes, and the apps on this Mac. Understand what they mean and what they want to happen now.
@@ -39,11 +40,11 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "escape" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
-The others are for you to do, on this Mac, now, when the words only make sense as using the Mac or the page in front. "open": bring up an app; what: its exact name in apps. "click": use one control of this window or page, whatever it does, such as moving on or starting something new. "write": make up a text or do a search in a box of this window; box: which one, always; what: "return" for a search or chat, "send" for a comment, reply or mail, which a button posts, "nothing" for a form or note. "steps": more than one of these, one after another, or a website to go to. "language": change the language you, the voice app Rino, listen for; what: "english", "hindi" or null.
+The others are for you to do, on this Mac, now, when the words only make sense as using the Mac or the page in front. "open": bring up an app; what: its exact name in apps. "click": use one control of this window or page, whatever it does, such as moving on or starting something new. "write": make up a text or do a search in a box of this window; box: which one, always; what: "return" for a search or chat, "send" for a comment, reply or mail, which a button posts, "nothing" for a form or note. "escape": press the Esc key once in this window. They name the key, or they want to get out of, close or cancel the side chat (btw) that is open beside the conversation. Asking something in a side chat is a message, and so is anything about the Esc key that the reader should explain, build or fix. "steps": more than one of these, one after another, or one of these and then something for the reader, or a website to go to. "language": change the language you, the voice app Rino, listen for; what: "english", "hindi" or null.
 "hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there or can hear them, with nothing for the reader. Once they add anything for the reader, it is a message.
 If the input has step true, it is one step of a request: never "steps".
 
@@ -90,6 +91,8 @@ pub enum Kind {
     Write,
     /// Several of these.
     Steps,
+    /// To have the Esc key pressed, which closes a side chat.
+    Escape,
     /// To be understood in the language `what`.
     Language,
     /// To know whether Rino hears them.
@@ -309,7 +312,7 @@ fn reading_schema() -> Value {
         "additionalProperties": false,
         "required": ["kind", "what", "ending", "state", "leave_out", "side", "box", "text", "begun"],
         "properties": {
-            "kind": {"enum": ["message", "open", "click", "write", "steps", "language", "hello"], "type": "string"},
+            "kind": {"enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"], "type": "string"},
             "what": {"type": ["string", "null"]},
             // Unused: writing it down first makes the LLM judge the state better.
             "ending": {"type": "string"},
@@ -671,6 +674,16 @@ mod tests {
         assert_eq!(accepted_effort("muse-ember-1.1", "none"), "minimal");
         assert_eq!(accepted_effort("muse-ember-1.1", "high"), "high");
         assert_eq!(accepted_effort("deepseek-v4.1-flash", "none"), "none");
+    }
+
+    #[test]
+    fn every_kind_in_the_schema_is_known() {
+        let schema = reading_schema();
+        let kinds = schema["properties"]["kind"]["enum"].as_array().unwrap();
+        for kind in kinds {
+            assert!(Kind::deserialize(kind).is_ok(), "{kind}");
+        }
+        assert!(kinds.contains(&json!("escape")));
     }
 
     #[test]

@@ -350,6 +350,11 @@ impl Focus {
         focus().is_some_and(|now| now.window == self.window)
     }
 
+    /// Whether key presses go to this window.
+    pub fn has_keyboard(&self) -> bool {
+        Element::app(self.app.pid).flag("AXFrontmost") == Some(true) && self.is_current()
+    }
+
     pub fn title(&self) -> String {
         self.window.text("AXTitle").unwrap_or_default()
     }

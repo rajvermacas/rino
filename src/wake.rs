@@ -7,7 +7,7 @@ use crate::{
     macos::{
         ax::{self, Focus, Target},
         hud::{self, Click, View},
-        settings,
+        inject, settings,
         window::{self, Installed},
     },
     phrases::{self, Exact, Wake},
@@ -947,6 +947,11 @@ impl<'a> Listener<'a> {
                     // Tokio cleans up after it, so nothing waits for the sound to end.
                     Command::new("/usr/bin/afplay").arg(CHIME).spawn()?;
                     Ok(Outcome::Told("I'm here", "Rino hears you.".into()))
+                }
+                (Kind::Escape, Some(window)) => {
+                    inject::escape(window)?;
+                    tracing::info!("pressed Esc");
+                    Ok(Outcome::Told("Pressed Esc", window.app_name().into()))
                 }
                 (Kind::Language, _) => {
                     let language = match what.as_str() {
