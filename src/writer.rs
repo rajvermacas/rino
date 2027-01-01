@@ -48,9 +48,9 @@ The others are for you to do, on this Mac, now, when the words only make sense a
 "hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there or can hear them, with nothing for the reader. Once they add anything for the reader, it is a message.
 If the input has step true, it is one step of a request: never "steps".
 
-state - are they done speaking? Look only at how the last sentence ends, not at how good the message is. People speak loosely: they ramble, repeat themselves, start over, change the subject and leave earlier sentences broken. None of that makes a message unfinished, and it is not for you to judge whether the reader will understand it.
-"send": they told you, in any words, to send it or that they are finished. This holds however the words before it end. It has to be said to you about this message, not be part of what the reader should do or know.
-"cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait.
+state - are they done speaking? Look at how the last sentence ends, not at how good the message is. People speak loosely: they ramble, repeat themselves, start over, change the subject and leave earlier sentences broken. None of that makes a message unfinished. You don't see the conversation, so the reader may well know what "it" or "the other one" is, and misheard words hide a sense that was there: that isn't for you to judge.
+"send": they told you, in any words, to send it or that they are finished. This holds even if the words before it end in the middle or make no sense. It has to be said to you about this message, not be part of what the reader should do or know.
+"cut": the last sentence stops in the middle, so that words must still follow, or they end by telling you that they are still thinking or to wait. Also when the whole, with misheard words put right, makes no sense to anyone: loose remarks that have nothing to do with each other, or a remark that only says what something is not about, or what they are going to talk about, without the point itself.
 "open": the last sentence is whole, but it only leads up to something they have clearly announced and not said yet.
 "done": everything else. When in doubt, "done".
 
@@ -60,7 +60,7 @@ side - only for a message: the words, copied exactly, with which they ask for it
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
-text - for a message, unless its state is "cut": what is left, written the way they would have typed it: correct misheard words, spelling, grammar and punctuation, and join sentences that pauses split. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters; same meaning, nothing added, answered or lost. Otherwise null.
+text - for a message, unless its state is "cut": the message they meant, as a skilled writer would type it for them. You get a recogniser's guess at the sounds. It writes wrong words as neatly as right ones, with capitals like names, so neat is no proof. Whenever a word or name is odd for this speaker, this reader or the sentence, say it aloud and find what sounds like it and does make sense; technical words and products are misheard most. Then make it clear and well put: no fillers, repetitions or false starts, the last version where they corrected themselves, sentences in good order. Keep all they ask, state and doubt, and add nothing of your own, no answers. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters. Otherwise null.
 
 begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
 

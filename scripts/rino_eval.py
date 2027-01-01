@@ -56,9 +56,9 @@ DEFAULT_CLAUDE_EFFORT = "low"
 
 STATE_DEFINITIONS = """\
 - "send": they told you, in any words, to send this message or that they are finished. It has to be said to you about this message, not be part of what the reader should do or know.
-- "cut" (Incomplete): the last sentence stops in the middle, so words must still follow, or they end by telling you that they are still thinking or to wait.
+- "cut" (Incomplete): the last sentence stops in the middle, so words must still follow, or they end by telling you that they are still thinking or to wait, or the whole, with misheard words put right, makes no sense to anyone: loose remarks that have nothing to do with each other, or a remark that only says what something is not about, or what they are going to talk about, without the point itself.
 - "open" (Maybe more): the last sentence is whole, but it only leads up to something they have clearly announced and not said yet.
-- "done" (Complete): everything else. When in doubt, "done".
+- "done" (Complete): everything else. When in doubt, "done". You don't see the conversation, so the reader may well know what "it" or "the other one" is.
 """
 
 

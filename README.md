@@ -8,7 +8,8 @@ Hands-free dictation into any Mac app, in English and Hindi. It can also run on 
 
 Just talk. When you have finished and stay silent for a moment, Rino sends it. You can also say **"send it now"** or "yeah done". While you are
 silent, the panel says how it understood you: "Complete" (sends after 2 seconds of silence, or at once if you said to send it),
-"Maybe more" (after 5) or "Incomplete" (waits for you, however long). A panel shows all you have said so far, with
+"Maybe more" (after 5) or "Incomplete" (waits for you, however long). A message that makes
+no sense yet is "Incomplete" too, unless you say to send it. A panel shows all you have said so far, with
 a red dot while Rino hears you; "Clear" starts over. After the stop phrase Rino
 chooses the window, pastes the text and presses Return, without waiting. Until it
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
