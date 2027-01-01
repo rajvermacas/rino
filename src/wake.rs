@@ -104,6 +104,17 @@ fn show(status: String, is_live: bool, text: String) {
     });
 }
 
+/// The message that is left after a request was carried out: what was begun before it,
+/// and then what the request ended with.
+fn left_to_say(outcome: &Outcome, begun: Option<&str>) -> Option<String> {
+    let rest = match outcome {
+        Outcome::Rest(rest) => Some(rest.as_str()),
+        _ => None,
+    };
+    let parts: Vec<&str> = begun.into_iter().chain(rest).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// Waits until the window in front looks finished: a new title, or none for a while,
 /// that stays.
 async fn settle(before: Option<String>) {
@@ -755,10 +766,7 @@ impl<'a> Listener<'a> {
                     }
                     self.forget_old_audio(started)?;
                     let begun = now.reading.as_ref().and_then(Reading::begun);
-                    let rest = match (&outcome, begun) {
-                        (Outcome::Rest(rest), _) => Some(rest.clone()),
-                        (_, begun) => begun.map(str::to_owned),
-                    };
+                    let rest = left_to_say(&outcome, begun);
                     *draft = Draft::default();
                     check = None;
                     is_clicked = false;
@@ -949,6 +957,10 @@ impl<'a> Listener<'a> {
                     Ok(Outcome::Told("I'm here", "Rino hears you.".into()))
                 }
                 (Kind::Escape, Some(window)) => {
+                    if hud::is_cancelled() {
+                        // `carry_out` is about to notice the click and drop this work.
+                        std::future::pending::<()>().await;
+                    }
                     inject::escape(window)?;
                     tracing::info!("pressed Esc");
                     Ok(Outcome::Told("Pressed Esc", window.app_name().into()))
@@ -1074,6 +1086,17 @@ impl<'a> Listener<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_what_was_begun_before_a_request() {
+        let rest = Outcome::Rest("Check the logs.".into());
+        let begun = Some("The header is too big.");
+        let both = "The header is too big. Check the logs.";
+        assert_eq!(left_to_say(&rest, begun).as_deref(), Some(both));
+        assert_eq!(left_to_say(&rest, None).as_deref(), Some("Check the logs."));
+        assert_eq!(left_to_say(&Outcome::Done, begun).as_deref(), begun);
+        assert_eq!(left_to_say(&Outcome::Done, None), None);
+    }
 
     #[test]
     fn long_talk_keeps_only_the_newest() {

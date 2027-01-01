@@ -32,7 +32,7 @@ A search is one step, not a click and a typing. Leave out opening a browser if a
 "open Reddit and look for cat pictures" -> {"steps":[{"site":"https://www.reddit.com"},{"do":"search for cat pictures"}]}
 "search for jazz and play one of them" -> {"steps":[{"do":"search for jazz"},{"do":"play the first jazz video or song in the results"}]}
 "start a new chat and ask how tides work" -> {"steps":[{"do":"start a new chat"},{"do":"ask how tides work"}]}
-"close the side chat and ask it to check the logs" -> {"steps":[{"do":"press Escape to close the side chat"},{"do":"ask it to check the logs"}]}"#;
+"close the side chat and ask it to check the logs" -> {"steps":[{"do":"press Escape to close the side chat"},{"do":"ask the assistant to check the logs"}]}"#;
 /// It says what each answer is for and leaves the judgement to the LLM. Lists of phrases
 /// did no better in tests, and a wrong rule among them made it ignore closing words.
 const READ: &str = r#"You sit between a speaker and the text boxes on their screen, like a good human typist. They dictate freely, usually a message for an AI assistant in one of the boxes, and pause to think. At each pause you get all they have said so far for this message, the app and window in front, its boxes, and the apps on this Mac. Understand what they mean and what they want to happen now.

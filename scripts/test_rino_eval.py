@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import re
+import json
 import rino_eval as e
 
 LOG = """\
@@ -30,6 +32,12 @@ class Tests(unittest.TestCase):
             path = Path(d) / name
             path.write_text(LOG)
             return e.collect_candidates([path])
+
+    def test_kinds_are_the_same_as_in_rino(self):
+        source = (Path(__file__).parent.parent / "src/writer.rs").read_text()
+        kinds = re.search(r'"kind": (\{"enum": \[[^]]*\])', source)[1] + "}"
+        ours = e.reading_schema()["properties"]["kind"]["enum"]
+        self.assertEqual(ours, json.loads(kinds)["enum"])
 
     def test_behaviour_after_a_pause(self):
         sent, clicked = self.collect()

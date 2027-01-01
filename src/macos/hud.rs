@@ -139,6 +139,11 @@ pub fn take_cancel() -> bool {
         .is_ok()
 }
 
+/// Whether Stop was clicked and nothing has taken the click yet.
+pub fn is_cancelled() -> bool {
+    CLICKED.load(Ordering::Relaxed) == CANCEL
+}
+
 /// Runs the AppKit loop that draws the panel. Never returns.
 pub fn run_app(key_name: String) {
     let main = MainThreadMarker::new().expect("must be called on the main thread");

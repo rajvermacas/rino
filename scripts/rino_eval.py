@@ -488,7 +488,7 @@ def reading_schema() -> dict:
         "required": ["kind", "what", "ending", "state", "leave_out", "side", "box", "text", "begun"],
         "properties": {
             "kind": {
-                "enum": ["message", "open", "click", "write", "steps", "language", "hello"],
+                "enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"],
                 "type": "string",
             },
             "what": {"type": ["string", "null"]},
