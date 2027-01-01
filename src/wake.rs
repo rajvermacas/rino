@@ -877,13 +877,8 @@ impl<'a> Listener<'a> {
                 Ok(Outcome::Opened) => pid = None,
                 // Something to say in a chat, which waits for "send it".
                 Ok(Outcome::Message) if i + 1 == count => {
-                    // The step says what to do ("ask how tides work"), not the message.
-                    let window = ax::focus();
-                    let app = window.as_ref().map_or("", Focus::app_name);
-                    let title = window.as_ref().map(Focus::title).unwrap_or_default();
-                    let llm = &self.config.llm;
-                    let written = writer::write(llm, app, &title, "message", &text).await;
-                    return Ok(Outcome::Rest(written.unwrap_or(text)));
+                    // It is read like anything else that is said, side chat included.
+                    return Ok(Outcome::Rest(text));
                 }
                 Ok(Outcome::Stopped(what)) => return Ok(Outcome::Stopped(what)),
                 Ok(_) => return Ok(Outcome::Stopped(text)),
@@ -989,8 +984,10 @@ impl<'a> Listener<'a> {
                     let text = writer::write(&self.config.llm, app, &title, label, said).await?;
                     tracing::info!("to write {text:?} in {label:?}, then {what:?}");
                     ensure!(window.is_current(), "another window is in front now");
-                    run::paste(self.config, target, &text, what == "return")?;
-                    if what == "send" && self.config.press_return {
+                    // A terminal has no button to send with.
+                    let by_return = what == "return" || ax::runs_commands(&target.info);
+                    run::paste(self.config, target, &text, by_return && what != "nothing")?;
+                    if what == "send" && !by_return && self.config.press_return {
                         // The button often appears or lights up only now.
                         tokio::time::sleep(Duration::from_millis(400)).await;
                         let ask = format!("Post or send the text just written in “{label}”");
