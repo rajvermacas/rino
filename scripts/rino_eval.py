@@ -7,7 +7,8 @@ Subcommands:
            labels its case without Claude.
   run      Evaluate a READ prompt against labeled suites using the OpenCode
            endpoint, reporting accuracy, confusion matrix and latency.
-  compare  Test a new prompt against the old one, on the newest cases too.
+  status   Say how many cases there are, and what is worth doing next. Free.
+  compare  Test a new prompt against the old one, on cases it was never tuned on.
   review   Ask Claude Code CLI to review an uncommitted src/writer.rs change.
 
 Data (candidates, golden labels, suites) lives in the repository under
@@ -28,6 +29,7 @@ import datetime
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -47,8 +49,20 @@ LOG_FILES = [
 LLM_URL = "https://opencode.ai/inference/go/v1/chat/completions"
 STATES = ("cut", "open", "done", "send")
 CLICKED = "user clicked Send"
-# The newest part of the labelled cases, never to be tuned on.
+# The part of the labelled cases that is never tuned on: the newest ones of the first
+# labels, and then every new message with this chance.
 HOLDOUT = 0.3
+HOLDOUT_NEW = 0.5
+# What Rino logs about the end of a pause.
+FATES = {
+    "went_on": "the speaker went on",
+    "sent_by_silence": "auto-sent after silence",
+    "sent_by_voice": "the speaker told Rino to send it",
+    "sent_by_click": CLICKED,
+    "carried_out": "Rino did what it was asked to do",
+    "cleared": "user clicked Clear",
+    "canceled": "user canceled the message",
+}
 DEFAULT_MODEL = "muse-ember-1.1"
 DEFAULT_EFFORT = "minimal"
 DEFAULT_CLAUDE_MODEL = "opus"
@@ -148,8 +162,8 @@ def read_request(message: str) -> dict | None:
 def parse_logs(log_paths: list[Path]):
     """Return sessions; each session is a list of events: kind, data, time, log, request.
 
-    The kind is heard, reading, sent or cleared. Only a reading has a request, and only
-    from Rino versions that log what they ask the LLM.
+    The kind is heard, reading, sent, resumed or cleared. Only a reading has a request,
+    and only from Rino versions that log what they ask the LLM.
     """
     sessions = []
     events = []
@@ -198,9 +212,27 @@ def parse_logs(log_paths: list[Path]):
                 if msg.startswith('message "') and events:
                     sessions.append(events)
                     events = []
+                elif msg.startswith("not finished") and sessions:
+                    # Sent too early, and the speaker stopped it by going on.
+                    sessions[-1].append(("resumed", "", ts, p.name, None))
     if events:
         sessions.append(events)
     return sessions
+
+
+def parse_fates(log_paths: list[Path]) -> dict:
+    """What became of the message after each pause, by the number of the pause."""
+    fates = {}
+    for path in log_paths:
+        for line in path.read_text(errors="replace").splitlines() if path.exists() else []:
+            m = LINE_RE.match(line.strip())
+            if m and m[3].startswith("pause {"):
+                try:
+                    end = json.loads(m[3].removeprefix("pause "))
+                except ValueError:
+                    continue
+                fates[end.get("pause")] = end
+    return fates
 
 
 def seconds_between(a: str, b: str) -> float:
@@ -220,10 +252,19 @@ def message_soon_after(sessions: list[list], sent: str) -> dict | None:
 
 
 def merge_cases(old: list[dict], new: list[dict]) -> list[dict]:
-    """Keeps the old cases: the logs they came from may be gone."""
+    """Keeps the old cases: the logs they came from may be gone. They only get what was
+    not known yet, such as the end of a message that was still being spoken."""
     key = lambda c: (c.get("time"), c["text"])
+    found = {key(c): c for c in new}
     known = {key(c) for c in old}
-    return sorted(old + [c for c in new if key(c) not in known], key=lambda c: c["time"])
+    filled = []
+    for case in old:
+        now = found.get(key(case), {})
+        missing = {k: now[k] for k in ("request", "fate") if now.get(k) and not case.get(k)}
+        if missing.get("fate"):
+            missing["after"] = now["after"]
+        filled.append({**case, **missing})
+    return sorted(filled + [c for c in new if key(c) not in known], key=lambda c: c["time"])
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -240,8 +281,28 @@ def write_jsonl(path: Path, rows: list[dict]):
     new.replace(path)
 
 
+def letters(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def is_only_closed(later: list, text: str) -> bool:
+    """Whether the speaker only added that it should be sent. The LLM's own answer says
+    which of the words were for Rino."""
+    for kind, state, _, _, request in later:
+        if kind != "reading":
+            continue
+        if state != "Send" or not request or not isinstance(request.get("answer"), dict):
+            return False
+        said = letters(request["input"].get("said", ""))
+        added = said.removeprefix(letters(text)).strip()
+        for_rino = letters(" ".join(request["answer"].get("leave_out") or []))
+        return bool(added) and said != added and added in for_rino
+    return False
+
+
 def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]:
     sessions = parse_logs(log_paths)
+    fates = parse_fates(log_paths)
     out = []
     seen = set()
     for session_no, events in enumerate(sessions):
@@ -253,6 +314,9 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
             if kind != "reading":
                 continue
             text = " ".join(heard).strip()
+            if request:
+                # Also what was said before Rino began to send it and was stopped.
+                text = request["input"].get("said") or text
             if not text:
                 continue
             if dedupe and text in seen:
@@ -278,6 +342,12 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
                     break
             if not after:
                 after = "session ended with no further speech logged"
+            if any(kind == "resumed" for kind, *_ in events[i + 1 :]) and next_message:
+                after = "Rino began to send it after silence, but the speaker went on"
+            fate = fates.get((request or {}).get("pause"))
+            if fate and fate.get("fate") in FATES:
+                went_on = fate["fate"] == "went_on" and next_heard
+                after = after if went_on or "began to send" in after else FATES[fate["fate"]]
             # A log changes its name, so that is no part of the id.
             cid = hashlib.sha1(f"{ts}:{text}:{data}".encode()).hexdigest()[:12]
             out.append(
@@ -292,6 +362,8 @@ def collect_candidates(log_paths: list[Path], dedupe: bool = True) -> list[dict]
                     "next_heard": next_heard,
                     "next_message": next_message,
                     "request": request,
+                    "fate": fate,
+                    "only_closed": is_only_closed(events[i + 1 :], text),
                 }
             )
     return out
@@ -360,11 +432,17 @@ def claude_prompt(prompt: str, model: str, effort: str, timeout: int = 300) -> t
     return result, meta
 
 
-def label_by_click(case: dict) -> dict | None:
-    """A click on Send says that the message was finished, whatever Rino thought."""
-    if case.get("after") != CLICKED or case.get("rino_predicted") == "Send":
+def label_by_behaviour(case: dict) -> dict | None:
+    """What the speaker did can say that a message was finished, whatever Rino thought."""
+    if case.get("rino_predicted") == "Send":
         return None
-    return {"state": "done", "confidence": 1.0, "reason": "the speaker clicked Send"}
+    if case.get("after") == CLICKED:
+        why = "the speaker clicked Send"
+    elif case.get("only_closed"):
+        why = "the speaker only added that it should be sent"
+    else:
+        return None
+    return {"state": "done", "confidence": 1.0, "reason": why}
 
 
 def build_label_prompt(batch: list[dict]) -> str:
@@ -435,6 +513,27 @@ def split_by_time(cases: list[dict], holdout: float = HOLDOUT) -> tuple[list[dic
     return cases[:at], cases[at:]
 
 
+def is_picked(case: dict) -> bool:
+    """A coin flip that comes out the same every time."""
+    return int(hashlib.sha1(f"part:{case['id']}".encode()).hexdigest()[:8], 16) < HOLDOUT_NEW * 2**32
+
+
+def with_parts(cases: list[dict]) -> list[dict]:
+    """Gives every case its part, "tune" or "test", which it keeps forever."""
+    cases = sorted(cases, key=lambda c: c["time"])
+    if not any(c.get("part") for c in cases):
+        tune, _ = split_by_time(cases)
+        return [{**c, "part": "tune" if i < len(tune) else "test"} for i, c in enumerate(cases)]
+    done = []
+    for case in cases:
+        part = case.get("part")
+        if not part and done and case["text"].startswith(done[-1]["text"]):
+            # A message that grew from pause to pause stays in one part.
+            part = done[-1]["part"]
+        done.append({**case, "part": part or ("test" if is_picked(case) else "tune")})
+    return done
+
+
 def cmd_label(args):
     inp = Path(args.inp).expanduser() if args.inp else data_dir() / "candidates.jsonl"
     out = Path(args.out).expanduser() if args.out else data_dir() / "gold.jsonl"
@@ -450,11 +549,11 @@ def cmd_label(args):
         print("nothing new to label")
         return
     if args.dry_run:
-        print(build_label_prompt([c for c in todo if not label_by_click(c)][: args.batch_size]))
+        print(build_label_prompt([c for c in todo if not label_by_behaviour(c)][: args.batch_size]))
         print(f"\n[dry run] {len(todo)} case(s), {args.model}/{args.effort}")
         return
     # Annotate all cases; Claude gets them in batches (fewer CLI calls = less cost).
-    labels = {c["id"]: label for c in todo if (label := label_by_click(c))}
+    labels = {c["id"]: label for c in todo if (label := label_by_behaviour(c))}
     clicked = set(labels)
     unclear = [c for c in todo if c["id"] not in clicked]
     total_cost = 0.0
@@ -469,7 +568,7 @@ def cmd_label(args):
             f"  done ({len(got)} cases, cost {meta.get('cost_usd')})",
             flush=True,
         )
-    records = list(existing)
+    records = with_parts(existing)
     done_ids = {r["id"] for r in records}
     for c in todo:
         if c["id"] in done_ids:
@@ -487,6 +586,7 @@ def cmd_label(args):
         )
         records.append(r)
         done_ids.add(c["id"])
+    records = with_parts(records)
     write_jsonl(out, records)
     counts = {}
     for r in records:
@@ -640,8 +740,8 @@ def cmd_run(args):
     for suite_path in suites:
         cases = load_suite(suite_path)
         if suite_path.stem == "gold":
-            tune, holdout = split_by_time(cases)
-            cases = holdout if args.split == "holdout" else tune
+            part = "test" if args.split == "holdout" else "tune"
+            cases = [c for c in with_parts(cases) if c["part"] == part]
         elif args.split == "holdout":
             continue
         if args.limit:
@@ -716,24 +816,107 @@ def cmd_run(args):
 # compare a new prompt with the old one
 # --------------------------------------------------------------------------
 
-# Fewer new cases than this prove nothing, and a smaller difference is chance.
+# Fewer test cases than this prove nothing, and some must be unfinished messages.
 ENOUGH_CASES = 50
-CLEAR_WIN = 2.0
+ENOUGH_UNFINISHED = 10
+# As many new cases as Claude labels in one call.
+ENOUGH_TO_LABEL = 25
+# A win must be less likely than this to be chance.
+CHANCE = 0.05
+# On cases that may have been tuned on, a smaller loss than this is chance.
 NOISE = 1.0
+UNFINISHED = ("cut", "open")
 
 
-def verdict(rows: list[dict]) -> tuple[bool, str]:
-    """Whether to take the new prompt. `rows` has the average of right answers per part."""
+def what_is_missing(test: list[dict]) -> str:
+    """Why the test cases can't prove anything yet, or nothing."""
+    unfinished = sum(c["state"] in UNFINISHED for c in test)
+    missing = []
+    if len(test) < ENOUGH_CASES:
+        missing.append(f"{len(test)} of {ENOUGH_CASES} test cases")
+    if unfinished < ENOUGH_UNFINISHED:
+        missing.append(f"{unfinished} of {ENOUGH_UNFINISHED} unfinished ones among them")
+    return " and ".join(missing)
+
+
+def messages_of(cases: list[dict]) -> list[int]:
+    """The number of the message that each case belongs to. The pauses of one message are
+    much alike, so they count as one piece of evidence."""
+    numbers, last, number = {}, None, -1
+    for i in sorted(range(len(cases)), key=lambda i: cases[i].get("time") or ""):
+        if last is None or not cases[i]["text"].startswith(last):
+            number += 1
+        last = cases[i]["text"]
+        numbers[i] = number
+    return [numbers[i] for i in range(len(cases))]
+
+
+def chance_of(gains: list[float], tries: int = 20000) -> float:
+    """How often two equally good prompts would differ at least this much: each message
+    could then just as well have gone the other way."""
+    gains = [g for g in gains if g]
+    total = sum(gains)
+    if total <= 0:
+        return 1.0
+    flip = random.Random(1)
+    as_good = sum(sum(g if flip.random() < 0.5 else -g for g in gains) >= total - 1e-9 for _ in range(tries))
+    return (as_good + 1) / (tries + 1)
+
+
+def verdict(rows: list[dict], gains: list[float], limit: float) -> tuple[bool, str]:
+    """Whether to take the new prompt. `rows` has the average of right answers and of
+    unfinished messages sent, per part. `gains` has what each test message gained."""
+    sent = {v: sum(r[f"{v}_sent"] for r in rows) for v in ("old", "new")}
+    if sent["new"] > sent["old"] + 1e-9:
+        return False, (
+            "keep the old prompt: the new one sends more unfinished messages "
+            f"({sent['new']:.1f} instead of {sent['old']:.1f})"
+        )
     worse = [r["part"] for r in rows if r["new"] < r["old"] - NOISE]
     if worse:
         return False, f"keep the old prompt: worse on {', '.join(worse)}"
-    newest = next((r for r in rows if r["part"] == "newest"), None)
-    if not newest or newest["cases"] < ENOUGH_CASES:
-        count = newest["cases"] if newest else 0
-        return False, f"not proven: only {count} new cases, {ENOUGH_CASES} are needed"
-    if newest["new"] < newest["old"] + CLEAR_WIN:
-        return False, "keep the old prompt: no clear win on the newest cases"
-    return True, "take the new prompt: better on cases it has never seen"
+    chance = chance_of(gains)
+    if chance >= limit:
+        return False, (
+            f"not proven: a prompt that is no better does this well in {chance:.0%} of tries, "
+            f"and it must be under {limit:.1%}"
+        )
+    return True, f"take the new prompt: better on cases it was never tuned on ({chance:.1%} chance of luck)"
+
+
+def without_copies(cases: list[dict], *prompts: str) -> list[dict]:
+    """Leaves out cases that a prompt has as an example: it knows their answer."""
+    known = [f" {letters(p)} " for p in prompts]
+    is_copy = lambda c: len(c["text"].split()) > 2 and any(f" {letters(c['text'])} " in p for p in known)
+    return [c for c in cases if not is_copy(c)]
+
+
+def count_try(path: Path, prompt: str, test: int) -> int:
+    """Notes that this prompt is tested, and returns how many were on mostly the same test
+    cases. Of many prompts that are no better, one wins by luck."""
+    tries = read_jsonl(path)
+    name = hashlib.sha1(prompt.encode()).hexdigest()[:12]
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    write_jsonl(path, tries + [{"time": now, "prompt": name, "test_cases": test}])
+    return len({t["prompt"] for t in tries if t["test_cases"] * 2 >= test} | {name})
+
+
+def cmd_status(args):
+    cands = read_jsonl(data_dir() / "candidates.jsonl")
+    gold = with_parts(read_jsonl(data_dir() / "gold.jsonl"))
+    have = {(c.get("time"), c["text"]) for c in gold}
+    new = sum((c.get("time"), c["text"]) not in have for c in cands)
+    test = [c for c in gold if c["part"] == "test" and not c.get("sent_early")]
+    print(f"{len(cands)} cases collected, {len(gold)} labeled, {new} not labeled yet")
+    for part in ("tune", "test"):
+        states = [c["state"] for c in gold if c["part"] == part]
+        print(f"{part}: {len(states)} cases,", ", ".join(f"{states.count(s)} {s}" for s in STATES))
+    if new >= ENOUGH_TO_LABEL:
+        print("label: worth it")
+    else:
+        print(f"label: wait, {new} of {ENOUGH_TO_LABEL} new cases")
+    missing = what_is_missing(test)
+    print(f"compare: wait, {missing}" if missing else "compare: ready")
 
 
 def cmd_compare(args):
@@ -750,46 +933,82 @@ def cmd_compare(args):
         raise SystemExit("both prompts are the same")
     parts = {}
     for path in default_suites():
+        cases = load_suite(path)
         if path.stem == "gold":
-            tune, holdout = split_by_time(load_suite(path))
-            parts["older"], parts["newest"] = tune, holdout
+            cases = with_parts(cases)
+            for part in ("tune", "test"):
+                parts[part] = [c for c in cases if c["part"] == part]
         else:
-            parts[path.stem] = load_suite(path)
+            parts[path.stem] = cases
+    known = sum(len(c) for c in parts.values())
+    parts = {k: without_copies(v, old, new) for k, v in parts.items()}
+    if copies := known - sum(len(c) for c in parts.values()):
+        print(f"{copies} cases left out: a prompt has them as examples")
     # What was sent early looks finished in the text, so it counts by itself.
-    early = [c for name in ("older", "newest") for c in parts.get(name, []) if c.get("sent_early")]
+    early = [c for name in ("tune", "test") for c in parts.get(name, []) if c.get("sent_early")]
     parts = {k: [c for c in v if not c.get("sent_early")] for k, v in parts.items()}
-    jobs = [(name, v, c) for name, cases in parts.items() for c in cases for v in ("old", "new")]
-    jobs = (jobs + [("early", v, c) for c in early for v in ("old", "new")]) * args.rounds
+    test = parts.get("test", [])
+    missing = what_is_missing(test)
+    if missing and not args.anyway:
+        raise SystemExit(f"not proven: only {missing}. Nothing was asked")
+    if early:
+        parts["early"] = early
+    jobs = [(n, i, v) for n, c in parts.items() for i in range(len(c)) for v in ("old", "new")]
+    jobs *= args.rounds
     prompts = {"old": old, "new": new}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
         answers = list(
-            ex.map(lambda j: ask_open_code(prompts[j[1]], j[2], args.model, args.effort), jobs)
+            ex.map(
+                lambda j: ask_open_code(prompts[j[2]], parts[j[0]][j[1]], args.model, args.effort),
+                jobs,
+            )
         )
     failed = sum(bool(err) for _, _, err in answers)
     if failed:
         raise SystemExit(f"{failed} of {len(jobs)} calls failed, so there is no fair result")
 
-    def right(name, version):
-        good = 0
-        for (part, v, case), (state, _, _) in zip(jobs, answers):
-            if (part, v) == (name, version):
-                # An early one is better held a little longer.
-                good += state in ("cut", "open") if part == "early" else state == case["state"]
-        return good / args.rounds
-
-    if early:
-        parts["early"] = early
+    # The share of rounds in which each case was right, and was sent though unfinished.
+    good, sent = {}, {}
+    for job, (state, _, _) in zip(jobs, answers):
+        want = parts[job[0]][job[1]]["state"]
+        # An early one is better held a little longer.
+        is_right = state in UNFINISHED if job[0] == "early" else state == want
+        is_sent = job[0] != "early" and want in UNFINISHED and state in ("done", "send")
+        good[job] = good.get(job, 0) + is_right / args.rounds
+        sent[job] = sent.get(job, 0) + is_sent / args.rounds
+    total = lambda of, n, v: sum(of[n, i, v] for i in range(len(parts[n])))
     rows = [
-        {"part": n, "cases": len(c), "old": right(n, "old"), "new": right(n, "new")}
+        {
+            "part": n,
+            "cases": len(c),
+            **{v: total(good, n, v) for v in ("old", "new")},
+            **{f"{v}_sent": total(sent, n, v) for v in ("old", "new")},
+        }
         for n, c in parts.items()
     ]
-    print(f"{'part':16} {'cases':>5} {'old':>7} {'new':>7}")
+    print(f"{'part':16} {'cases':>5} {'old':>7} {'new':>7}   unfinished but sent, old and new")
     for r in rows:
-        print(f"{r['part']:16} {r['cases']:5} {r['old']:7.1f} {r['new']:7.1f}")
+        print(
+            f"{r['part']:16} {r['cases']:5} {r['old']:7.1f} {r['new']:7.1f}"
+            f"   {r['old_sent']:.1f} {r['new_sent']:.1f}"
+        )
+    for state in STATES:
+        of = [i for i, c in enumerate(test) if c["state"] == state]
+        by = [sum(good["test", i, v] for i in of) for v in ("old", "new")]
+        print(f"  test, {state:10} {len(of):5} {by[0]:7.1f} {by[1]:7.1f}")
     for v in ("old", "new"):
-        times = [t for (_, w, _), (_, t, _) in zip(jobs, answers) if w == v]
+        times = [t for (_, _, w), (_, t, _) in zip(jobs, answers) if w == v]
         print(f"median time {v}: {percentile(times, 0.5):.2f}s")
-    is_better, why = verdict(rows)
+    if missing:
+        raise SystemExit(f"not proven: only {missing}")
+    gains = {}
+    for i, message in enumerate(messages_of(test)):
+        gain = good["test", i, "new"] - good["test", i, "old"]
+        gains[message] = gains.get(message, 0) + gain
+    tries = count_try(data_dir() / "compared.jsonl", new, len(test))
+    if tries > 1:
+        print(f"{tries} prompts were tested on these cases, so the win must be clearer")
+    is_better, why = verdict(rows, [round(g, 6) for g in gains.values()], CHANCE / tries)
     print(why)
     if not is_better:
         raise SystemExit(1)
@@ -911,14 +1130,18 @@ def main():
     r.add_argument("--effort", default=DEFAULT_EFFORT)
     r.add_argument("--rounds", type=int, default=1)
     r.add_argument("--workers", type=int, default=8)
-    r.add_argument("--split", choices=("tune", "holdout"), help="of the cases from logs: the older ones (default) or the newest")
+    r.add_argument("--split", choices=("tune", "holdout"), help="of the cases from logs: those to tune on (default) or the test cases")
     r.add_argument("--limit", type=int)
     r.add_argument("--show-confusion", action="store_true")
     r.add_argument("--json-out")
     r.add_argument("--require-perfect", action="store_true")
     r.set_defaults(fn=cmd_run)
 
-    m = sub.add_parser("compare", help="is a new prompt better than the old one, on new cases too?")
+    s = sub.add_parser("status", help="what is there, and what is worth doing next")
+    s.set_defaults(fn=cmd_status)
+
+    m = sub.add_parser("compare", help="is a new prompt better than the old one, on unseen cases too?")
+    m.add_argument("--anyway", action="store_true", help="also with too few cases, without a verdict")
     m.add_argument("--base", default="main", help="git revision with the old prompt (default main)")
     m.add_argument("--prompt", help="new prompt file (default READ from src/writer.rs)")
     m.add_argument("--block", help="add this text file to the new prompt")

@@ -291,8 +291,14 @@ fn once(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
 }
 
 /// Whether the speaker is finished and what they want: which words are the message and
-/// which box it is for, or what to do. If it `is_step`, it is one part of a request.
-pub async fn read(config: &LlmConfig, said: &str, scene: &Scene, is_step: bool) -> Result<Reading> {
+/// which box it is for, or what to do. `pause` stands for it in the log. Without one, `said`
+/// is one step of a request.
+pub async fn read(
+    config: &LlmConfig,
+    said: &str,
+    scene: &Scene,
+    pause: Option<u64>,
+) -> Result<Reading> {
     let boxes: Map<String, Value> = (1..)
         .zip(&scene.boxes)
         .map(|(i, name)| (i.to_string(), name.as_str().into()))
@@ -306,10 +312,19 @@ pub async fn read(config: &LlmConfig, said: &str, scene: &Scene, is_step: bool) 
         "window": scene.title,
         "apps": scene.apps,
     });
-    if is_step {
+    if pause.is_none() {
         input["step"] = true.into();
     }
-    reading_of(&ask_for(config, READ, &input.to_string(), Some(reading_schema())).await?)
+    reading_of(
+        &ask_for(
+            config,
+            READ,
+            &input.to_string(),
+            Some(reading_schema()),
+            pause,
+        )
+        .await?,
+    )
 }
 
 /// The form of a `Reading`.
@@ -354,7 +369,7 @@ pub enum Step {
 /// The steps that `request` asks for, in order.
 pub async fn plan(config: &LlmConfig, app: &str, window: &str, request: &str) -> Result<Vec<Step>> {
     let input = json!({"app": app, "window": window, "request": request});
-    let text = ask_for(config, PLAN, &input.to_string(), Some(plan_schema())).await?;
+    let text = ask_for(config, PLAN, &input.to_string(), Some(plan_schema()), None).await?;
     steps_of(&text)
 }
 
@@ -417,7 +432,7 @@ Answer only with JSON that has every question's name and the id of the answer th
 pub async fn choose(config: &LlmConfig, state: &Value, questions: &Value) -> Result<Value> {
     let input = json!({"state": state, "questions": questions});
     let schema = choice_schema(questions);
-    let text = ask_for(config, CHOOSE, &input.to_string(), Some(schema)).await?;
+    let text = ask_for(config, CHOOSE, &input.to_string(), Some(schema), None).await?;
     let object = text.find('{').zip(text.rfind('}'));
     let object = object.and_then(|(start, end)| text.get(start..=end));
     let chosen: Map<String, Value> = serde_json::from_str(object.context("no choice")?)?;
@@ -456,7 +471,7 @@ fn choice_schema(questions: &Value) -> Value {
 
 /// Every request stands alone: no earlier ones go along.
 async fn ask(config: &LlmConfig, prompt: &str, input: &str) -> Result<String> {
-    ask_for(config, prompt, input, None).await
+    ask_for(config, prompt, input, None, None).await
 }
 
 /// The answer has the form of the JSON schema, if there is one.
@@ -465,6 +480,7 @@ async fn ask_for(
     prompt: &str,
     input: &str,
     schema: Option<Value>,
+    pause: Option<u64>,
 ) -> Result<String> {
     let model = settings::model();
     let effort = accepted_effort(model, settings::effort());
@@ -479,6 +495,7 @@ async fn ask_for(
     // `scripts/rino_eval.py collect` makes test cases of these lines.
     let request = json!({
         "task": task,
+        "pause": pause,
         "version": settings::version(),
         "model": model,
         "effort": effort,

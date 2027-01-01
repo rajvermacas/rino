@@ -19,7 +19,9 @@ use crate::{
     writer::{self, Kind, Reading, Scene, State, Step},
 };
 use anyhow::{Result, ensure};
-use std::time::{Duration, Instant};
+use serde::Serialize;
+use serde_json::json;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::{process::Command, task::JoinSet};
 
 /// Speech this long is checked before it ends. Without the start phrase the
@@ -250,8 +252,32 @@ pub enum Message {
     Aborted,
 }
 
+/// What became of the message after a pause, which shows whether its state was right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Fate {
+    /// The speaker went on before it was sent.
+    WentOn,
+    /// Sent because the speaker was silent.
+    SentBySilence,
+    /// Sent because the speaker said so.
+    SentByVoice,
+    SentByClick,
+    /// It was for Rino, which did it or tried to.
+    CarriedOut,
+    /// It had nothing but closing words.
+    Nothing,
+    Cleared,
+    Canceled,
+    /// The panel was muted, for example.
+    Dropped,
+}
+
 /// The LLM's view of the message at a pause.
 struct Check {
+    /// Stands for this pause in the log: when it was, in ms.
+    pause: u64,
+    fate: Option<Fate>,
     /// All that was said.
     heard: String,
     /// The message, if it ends with well-known closing words. Only for when the LLM fails.
@@ -263,6 +289,30 @@ struct Check {
     task: JoinSet<Result<Reading>>,
     reading: Option<Reading>,
     quiet_since: Instant,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        // `scripts/rino_eval.py collect` learns from these lines.
+        let end = json!({
+            "pause": self.pause,
+            "fate": self.fate.unwrap_or(Fate::Dropped),
+            "after_ms": now_ms().saturating_sub(self.pause),
+        });
+        tracing::info!("pause {end}");
+    }
+}
+
+fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Notes what became of the message at the last pause, if there was one.
+fn end(check: &mut Option<Check>, fate: Fate) {
+    if let Some(check) = check {
+        check.end(fate);
+    }
 }
 
 impl Check {
@@ -278,16 +328,19 @@ impl Check {
         let mut task = JoinSet::new();
         let ended = phrases::strip_stop(&heard, config).map(str::to_owned);
         let (config, text) = (config.llm.clone(), heard.clone());
+        let pause = now_ms();
         task.spawn(async move {
-            match writer::read(&config, &text, &scene, false).await {
+            match writer::read(&config, &text, &scene, Some(pause)).await {
                 Ok(reading) => Ok(reading),
                 Err(e) => {
                     tracing::info!("asking again: {e:#}");
-                    writer::read(&config, &text, &scene, false).await
+                    writer::read(&config, &text, &scene, Some(pause)).await
                 }
             }
         });
         Self {
+            pause,
+            fate: None,
             heard,
             ended,
             targets,
@@ -296,6 +349,11 @@ impl Check {
             reading: None,
             quiet_since,
         }
+    }
+
+    /// Notes what became of it. The first time counts.
+    fn end(&mut self, fate: Fate) {
+        self.fate.get_or_insert(fate);
     }
 
     /// Whether an answer came just now, or the LLM failed.
@@ -684,6 +742,7 @@ impl<'a> Listener<'a> {
             match hud::take_click() {
                 Some(Click::Cancel) => {
                     *draft = Draft::default();
+                    end(&mut check, Fate::Cleared);
                     check = None;
                     is_clicked = false;
                     self.segmenter.ignore_current();
@@ -705,7 +764,15 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                     }
                     let said = draft.text("");
-                    let check_of_all = check.take().filter(|c| c.heard == said);
+                    // A click after more was said is no remark on the last pause.
+                    let of_all = check.as_ref().is_some_and(|c| c.heard == said);
+                    let fate = if of_all {
+                        Fate::SentByClick
+                    } else {
+                        Fate::WentOn
+                    };
+                    end(&mut check, fate);
+                    let check_of_all = check.take().filter(|_| of_all);
                     if check_of_all.as_ref().is_some_and(|c| !c.task.is_empty()) {
                         check = check_of_all;
                         is_clicked = true;
@@ -767,6 +834,7 @@ impl<'a> Listener<'a> {
                     && phrases::is_abort(&recognizer.draft(&audio)?, self.config)
                 {
                     tracing::info!("canceled by the rough words");
+                    end(&mut check, Fate::Canceled);
                     return Ok(Message::Aborted);
                 }
                 let text = recognizer.transcribe(&audio)?;
@@ -782,7 +850,10 @@ impl<'a> Listener<'a> {
                     text,
                 };
                 match ending(&text, self.config) {
-                    Ending::Abort => return Ok(Message::Aborted),
+                    Ending::Abort => {
+                        end(&mut check, Fate::Canceled);
+                        return Ok(Message::Aborted);
+                    }
                     Ending::Mute(rest) => {
                         draft.add(clip(rest), MAX_DRAFT_SECONDS);
                         // The caller sees this and drops the listener.
@@ -800,6 +871,7 @@ impl<'a> Listener<'a> {
                         is_doubtful = draft.clips.is_empty() && self.segmenter.is_brief();
                         let may_ask = draft.clips.is_empty()
                             || check.as_ref().is_some_and(Check::is_undecided);
+                        end(&mut check, Fate::WentOn);
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
                         // The click was for less than this.
@@ -839,6 +911,7 @@ impl<'a> Listener<'a> {
                     let begun = now.reading.as_ref().and_then(Reading::begun);
                     let rest = left_to_say(&outcome, begun);
                     *draft = Draft::default();
+                    now.end(Fate::CarriedOut);
                     check = None;
                     is_clicked = false;
                     // Send has nothing left to send.
@@ -873,6 +946,7 @@ impl<'a> Listener<'a> {
                 if is_read && check.is_only_closing() {
                     // No part of what comes next.
                     *draft = Draft::default();
+                    check.end(Fate::Nothing);
                     is_clicked = false;
                     show(waiting.clone(), false, String::new());
                     continue;
@@ -880,6 +954,13 @@ impl<'a> Listener<'a> {
                 // A noise may start something harmless, but silence alone never sends it.
                 if (check.is_due() && !is_doubtful) || (is_clicked && check.is_sendable()) {
                     tracing::info!("sent after a pause of {:?}", check.quiet_since.elapsed());
+                    let is_asked = |r: &Reading| r.state == State::Send;
+                    check.end(match &check.reading {
+                        Some(reading) if is_asked(reading) => Fate::SentByVoice,
+                        Some(_) => Fate::SentBySilence,
+                        // The LLM failed, and only closing words send it then.
+                        None => Fate::SentByVoice,
+                    });
                     return Ok(self.finished(check.said(), check.exact(), draft));
                 }
                 let status = if is_doubtful && check.reading.is_some() {
@@ -986,7 +1067,7 @@ impl<'a> Listener<'a> {
             // Boxed, because a step is carried out like a request of its own.
             let targets = window.as_ref().map(Focus::targets).unwrap_or_default();
             let scene = scene(window.as_ref(), &targets);
-            let reading = writer::read(&self.config.llm, what, &scene, true).await?;
+            let reading = writer::read(&self.config.llm, what, &scene, None).await?;
             tracing::info!("{reading:?}");
             // Boxed, because a step is carried out like a request of its own.
             let doing = self.act(window.as_ref(), what, &reading, &targets, true);

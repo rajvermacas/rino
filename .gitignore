@@ -5,6 +5,7 @@
 # Made from personal dictation logs, so they stay on this Mac.
 /eval/candidate.txt
 /eval/candidates.jsonl
+/eval/compared.jsonl
 /eval/gold.jsonl
 /eval/suites/log_*.jsonl
 /models

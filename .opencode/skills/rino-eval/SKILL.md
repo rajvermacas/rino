@@ -29,18 +29,20 @@ calls. `--dry-run` prints the prompt without calling Claude.
 
 ```sh
 python3 scripts/rino_eval.py collect
+python3 scripts/rino_eval.py status
 python3 scripts/rino_eval.py label
 python3 scripts/rino_eval.py compare --block eval/candidate.txt
 ```
 
-`eval/candidate.txt` holds the examples that wait to be proven. `compare` takes about 5
-minutes, so give it a timeout of 15 minutes. It asks everything 3 times;
-`--rounds 1` is only a check that it runs. Report its table and its verdict as they are. "not proven" means: change nothing, and say how many new cases are missing. Apply the
-examples (step 5) only if it says "take the new prompt".
+`collect` and `status` are free and quick. Follow what `status` says: with "label: wait",
+don't label, and with "compare: wait", don't compare. Then say how many cases are
+missing, and stop. Labeling waits for 25 new cases. Comparing needs 50 test cases, of
+which 10 are unfinished (`cut` or `open`).
 
-50 cases in the newest 30% need about 170 in `gold.jsonl`. With fewer, only `collect` and
-say how many there are. Labeling one case costs nearly as much as labeling 25, because
-each call to Claude has a fixed cost, so wait for at least 25 new ones.
+`eval/candidate.txt` holds the examples that wait to be proven. `compare` takes about 5
+minutes, so give it a timeout of 15 minutes. Report its table and its verdict as they
+are. "not proven" means: change nothing. Apply the examples (step 5) only if it says
+"take the new prompt".
 
 ## Pipeline
 
@@ -53,8 +55,11 @@ python3 scripts/rino_eval.py collect
 Parses `~/Library/Logs/Rino.older.log`, `Rino.previous.log` and `Rino.log`, and adds
 what is new to `candidates.jsonl`. One case per pause:
 full transcript so far, timestamp, what Rino predicted, and what happened
-after (speaker continued / auto-sent / clicked Send / cleared). Deduplicated
-by transcript text.
+after. Deduplicated by transcript text.
+
+Rino gives each pause a number, and logs what became of the message as `pause {...}`:
+`went_on`, `sent_by_silence`, `sent_by_voice`, `sent_by_click`, `cleared`, `canceled`,
+`carried_out`, `nothing` or `dropped`. A case keeps it in `fate`.
 
 Rino logs each request to the LLM as `asked {...}`: task, version, model, effort, input,
 answer, error and time. A case keeps the one for its pause in `request`, and `run` and
@@ -71,8 +76,8 @@ python3 scripts/rino_eval.py label --limit 20         # small batch first
 
 Claude labels each case `cut|open|done|send` from the text (+ context of what
 happened next; Rino's prediction is hidden to avoid anchoring), returning
-state/confidence/reason. A case where the speaker clicked Send is `done` without
-asking Claude (`labeler: speaker`). `sent_early` marks a message that went off by itself
+state/confidence/reason. A case where the speaker clicked Send, or only added that
+it should be sent, is `done` without asking Claude (`labeler: speaker`). `sent_early` marks a message that went off by itself
 although the speaker carried on with the same thought within 8 seconds. Only
 label missing ids; rerunning is incremental.
 
@@ -89,8 +94,9 @@ python3 scripts/rino_eval.py run --rounds 3
 Reads `READ` from `src/writer.rs` and calls the OpenCode endpoint with
 `muse-ember-1.1` at `minimal` (same prompt, schema and settings as Rino).
 Prints per-suite accuracy, median/p95 latency, misses and confusion matrix.
-Reads `suites/*.jsonl` and the older 70% of `gold.jsonl` by default. The newest 30% are
-only for `compare`: don't look at them while tuning. `--suite FILE` repeats; `--limit N`
+Reads `suites/*.jsonl` and the cases of `gold.jsonl` with the part `tune` by default. Each
+case keeps its part forever. Those with the part `test` are only for `compare`: don't look
+at them while tuning. `--suite FILE` repeats; `--limit N`
 for a smoke test; `--require-perfect` exits non-zero on any miss; `--json-out
 FILE` saves results.
 
@@ -126,8 +132,10 @@ python3 scripts/rino_eval.py compare            # src/writer.rs against main
 python3 scripts/rino_eval.py compare --block eval/candidate.txt
 ```
 
-Take the new prompt only if this says so: it must clearly win on the newest cases (at
-least 50 of them) and be worse nowhere. Otherwise keep the old one.
+Take the new prompt only if this says so. It must win on the test cases by more than luck
+(under 5%, and stricter with each further prompt tried on the same cases), be worse
+nowhere, and never send more unfinished messages. Otherwise keep the old one. Don't run
+it again in the hope of a better result.
 
 ### 7. Verify the edited file, then Claude review
 
@@ -156,7 +164,7 @@ It must print `running Rino <version>`. Rino restarts, so not while the speaker 
 
 - Cases from logs (`candidates.jsonl`, `gold.jsonl`, `suites/log_*.jsonl`) stay on this
   Mac: Git ignores them, and the repository is public. Only made-up cases are committed.
-- Never tune on the newest cases; repeat each config ≥3 rounds.
+- Never tune on the test cases; repeat each config ≥3 rounds.
 - Only change the `READ` prompt's state examples/rules for state work.
 - If `claude` CLI fails, fix parsing/quoting rather than writing unlabeled
   cases into `gold.jsonl`.
