@@ -16,7 +16,7 @@ pastes, "cancel" or the Cancel button stops it, and if you go on talking, so doe
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
 Rino's microphone off until you press **Unmute**. Control-Option-M does the same from any app. Text not yet sent
-stays.
+stays, and **Clear** deletes it, also while muted.
 
 Any other closing remark works too, such as "that's everything from my side" or "bhej do".
 The LLM that reads your message notices it and leaves it out. It judges by what you mean,

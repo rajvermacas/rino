@@ -66,6 +66,13 @@ async fn until_taught() {
     }
 }
 
+/// Waits until Clear is clicked.
+async fn until_cleared() {
+    while !hud::take_cancel() {
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// What to paste, and where the user said it should go.
 struct Message {
     text: String,
@@ -254,10 +261,19 @@ impl App {
                 biased;
                 () = until_paused(true) => {
                     tracing::info!("not listening, muted: {}", hud::is_muted());
+                    // A click from before is not about the text shown now.
+                    hud::take_click();
                     hud::muted(unsent.text(""));
-                    tokio::select! {
-                        () = until_paused(false) => {}
-                        () = until_taught() => {}
+                    loop {
+                        tokio::select! {
+                            () = until_paused(false) => break,
+                            () = until_taught() => break,
+                            () = until_cleared() => {
+                                tracing::info!("cleared while muted");
+                                unsent = Draft::default();
+                                hud::muted(String::new());
+                            }
+                        }
                     }
                     tracing::info!("listening again");
                     continue;

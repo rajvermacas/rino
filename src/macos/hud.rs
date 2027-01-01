@@ -254,10 +254,12 @@ pub fn language_changed() {
     });
 }
 
-/// Shows that Rino is muted, with the button to undo it and any unsent text.
+/// Shows that Rino is muted, with the button to undo it, and any unsent text with the
+/// button to clear it.
 pub fn muted(text: String) {
     show(View {
         status: "Muted".into(),
+        cancel: if text.is_empty() { "" } else { "Clear" },
         text,
         mute: "Unmute",
         ..View::default()
