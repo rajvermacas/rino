@@ -2,6 +2,7 @@
 
 use crate::{
     audio::{Mic, RATE},
+    chime::{self, Chime},
     config::Config,
     hex::Hex,
     loudness::Usual,
@@ -756,6 +757,7 @@ impl<'a> Listener<'a> {
                     is_clicked = false;
                     self.segmenter.ignore_current();
                     hud::idle();
+                    chime::play(Chime::Canceled);
                     tracing::info!("cleared");
                     continue;
                 }

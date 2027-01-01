@@ -2,6 +2,7 @@
 
 use crate::{
     audio,
+    chime::{self, Chime},
     config::{self, Config},
     hex::{Dictation, Hex},
     judge::Judge,
@@ -21,7 +22,7 @@ use crate::{
     wake::{self, Draft, Input, Listener, Overheard, Resume},
 };
 use anyhow::{Context, Result, bail};
-use std::{pin::pin, process::Stdio, time::Duration};
+use std::{pin::pin, time::Duration};
 use tokio::time::{Instant, sleep, timeout};
 
 const MAX_CHOICES: usize = 5;
@@ -32,33 +33,24 @@ const POLL: Duration = Duration::from_millis(30);
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy)]
-enum Chime {
-    Start,
-    Sent,
-    Canceled,
-}
-
-fn play(chime: Chime) {
-    let sound = match chime {
-        Chime::Start => "Tink",
-        Chime::Sent => "Glass",
-        Chime::Canceled => "Basso",
-    };
-    let played = tokio::process::Command::new("/usr/bin/afplay")
-        .arg(format!("/System/Library/Sounds/{sound}.aiff"))
-        .stdin(Stdio::null())
-        .spawn();
-    if let Err(e) = played {
-        tracing::warn!("couldn't play a chime: {e}");
-    }
-}
-
 /// Waits until Rino should not listen, or should again. It doesn't while it is muted,
 /// or while nobody is at the screen: it would take any voice in the room for a message.
 async fn until_paused(paused: bool) {
     while (hud::is_muted() || window::is_away()) != paused {
         sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Plays a sound each time Rino is muted or unmuted, whichever way it was done.
+async fn sound_mute() {
+    let mut was_muted = hud::is_muted();
+    loop {
+        sleep(Duration::from_millis(50)).await;
+        let is_muted = hud::is_muted();
+        if is_muted != was_muted {
+            chime::play(Chime::Muted);
+            was_muted = is_muted;
+        }
     }
 }
 
@@ -268,6 +260,7 @@ impl App {
                     () = until_taught() => break,
                     () = until_cleared() => {
                         tracing::info!("cleared while muted");
+                        chime::play(Chime::Canceled);
                         *unsent = Draft::default();
                         hud::muted(String::new());
                     }
@@ -285,6 +278,7 @@ impl App {
     }
 
     async fn listen_forever(&mut self) -> Result<()> {
+        tokio::spawn(sound_mute());
         let mut vad = Silero::new()?;
         let mut resume: Option<Resume> = None;
         // Kept while muted, and while the microphone is gone.
@@ -362,7 +356,7 @@ impl App {
                 Ok(None) => {
                     unsent = Draft::default();
                     tracing::info!("dropped what was said");
-                    play(Chime::Canceled);
+                    chime::play(Chime::Canceled);
                     continue;
                 }
                 Err(e) => {
@@ -390,12 +384,12 @@ impl App {
                     usual.learn(&levels, Instant::now().into_std());
                     settings::save_voice_levels(usual.levels());
                     self.step(Event::Sent)?;
-                    play(Chime::Sent);
+                    chime::play(Chime::Sent);
                 }
                 Err(e) => {
                     tracing::info!("not sent: {e:#}");
                     self.step(Event::Canceled)?;
-                    play(Chime::Canceled);
+                    chime::play(Chime::Canceled);
                 }
             }
             sleep(Duration::from_millis(self.config.cooldown_ms)).await;
@@ -635,7 +629,7 @@ impl App {
             text.to_owned()
         } else {
             self.step(Event::Wake)?;
-            play(Chime::Start);
+            chime::play(Chime::Start);
             sleep(Duration::from_millis(self.config.chime_pause_ms)).await;
             let (heard, timed_out) = self.record(vad).await?;
             self.step(Event::Transcript)?;

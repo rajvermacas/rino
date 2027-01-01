@@ -1,4 +1,5 @@
 mod audio;
+mod chime;
 mod cohere;
 mod config;
 mod hex;
