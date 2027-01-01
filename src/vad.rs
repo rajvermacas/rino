@@ -18,9 +18,8 @@ pub struct Silero {
 
 impl Silero {
     pub fn new() -> Result<Self> {
-        let session = Session::builder(&onnx::environment()?)?
+        let session = onnx::builder()?
             .with_intra_threads(1)
-            // This error carries the builder, which can't cross threads.
             .map_err(|e| anyhow!("{e}"))?
             .commit_from_memory(MODEL)?;
         Ok(Self {

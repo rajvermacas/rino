@@ -108,9 +108,11 @@ answers, such as window titles and names of text boxes, is also logged on this M
 only by you. Hex isn't used, except with `require_start_phrase`, where it
 does all the listening and writing.
 
-Choose English or Hindi under **Language** in the settings. English is written by
-Moonshine Medium and Hindi by TinyASR, also when it has English words in it. Only the
-model in use is in memory.
+Choose English or Hindi under **Language** in the settings. TinyASR writes the words
+on the panel while you speak. When you pause, Cohere Transcribe 2 Nano writes English
+again with fewer mistakes, on the GPU. It takes about 700 MB, so Rino loads it when you
+begin to speak and drops it five minutes after you last did. Hindi, also when it has
+English words in it, is written by TinyASR alone.
 
 A message goes to the text box where you began speaking. If the cursor is in none,
 it goes to the box you last used in that window, or else the LLM chooses the one it fits. To use another box of that
@@ -145,8 +147,8 @@ reasoning effort are in the settings. OpenCode says how long each model keeps th
 ## Third-party code
 
 `vendor/tinyasr` is [TinyASR](https://github.com/dkaraush/tinyasr) at commit c2e03f2,
-and `assets/tinyasr-hi.tzf` is its Hindi model, both under Apache 2.0. The version
+and `assets/tinyasr-en.tzf` and `assets/tinyasr-hi.tzf` are its models, all under Apache 2.0. The version
 on crates.io can't favour expected phrases, which Rino needs.
-`scripts/moonshine.sh` downloads [Moonshine Medium](https://github.com/moonshine-ai/moonshine),
-MIT, about 270 MB, which `scripts/bundle.sh` puts into Rino.app.
+`scripts/cohere.sh` downloads [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
+Apache 2.0, about 410 MB, which `scripts/bundle.sh` puts into Rino.app.
 `assets/silero_vad.onnx` is [Silero VAD](https://github.com/snakers4/silero-vad), MIT.

@@ -748,6 +748,13 @@ impl<'a> Listener<'a> {
                     continue;
                 }
                 let quiet_since = Instant::now();
+                // The small model is enough to hear this, so the big one never runs for it.
+                if settings::language() == Language::English
+                    && phrases::is_abort(&recognizer.draft(&audio)?, self.config)
+                {
+                    tracing::info!("canceled by the rough words");
+                    return Ok(Message::Aborted);
+                }
                 let text = recognizer.transcribe(&audio)?;
                 tracing::info!("level {}", compared(level, usual));
                 tracing::info!("heard {:?} {text:?}", settings::language());

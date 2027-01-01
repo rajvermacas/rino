@@ -1,10 +1,11 @@
 mod audio;
+mod cohere;
 mod config;
 mod hex;
 mod judge;
 mod loudness;
 mod macos;
-mod moonshine;
+mod mel;
 mod onnx;
 mod phrases;
 mod pin;

@@ -1,9 +1,10 @@
-//! Writes down everything that is said, without Hex: English with Moonshine, Hindi with
-//! TinyASR. Only the model of the chosen language is in memory.
+//! Writes down everything that is said, without Hex. TinyASR, which is small, writes the
+//! words while somebody speaks. English that is over is written by Cohere, which is big but
+//! makes fewer mistakes. Only the models of the chosen language are in memory.
 
-use crate::{audio::RATE, config::Config, macos::settings, moonshine::Moonshine, romanize};
+use crate::{audio::RATE, cohere::OnDemand, config::Config, macos::settings, romanize};
 use anyhow::{Result, anyhow};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tinyasr::{DEFAULT_BEAM, Files, Models, Transcription};
 
 /// Audio shorter than this may be a single word, pauses included.
@@ -16,37 +17,54 @@ pub enum Language {
     Hindi,
 }
 
-enum Model {
-    English(Box<Moonshine>),
-    Hindi(Box<Models>),
+/// TinyASR for one language.
+struct Tiny {
+    language: Language,
+    models: Models,
 }
 
-impl Model {
+impl Tiny {
     fn new(language: Language) -> Result<Self> {
-        Ok(match language {
-            Language::English => Self::English(Box::new(Moonshine::new()?)),
-            Language::Hindi => {
-                let asr = include_bytes!("../assets/tinyasr-hi.tzf");
-                let vad = include_bytes!("../assets/silero_vad.onnx");
-                let models = Models::load(Files { asr, vad });
-                Self::Hindi(Box::new(
-                    models.map_err(|e| anyhow!("loading TinyASR: {e}"))?,
-                ))
-            }
-        })
+        let asr: &[u8] = match language {
+            Language::English => include_bytes!("../assets/tinyasr-en.tzf"),
+            Language::Hindi => include_bytes!("../assets/tinyasr-hi.tzf"),
+        };
+        let vad = include_bytes!("../assets/silero_vad.onnx");
+        let models = Models::load(Files { asr, vad });
+        let models = models.map_err(|e| anyhow!("loading TinyASR: {e}"))?;
+        Ok(Self { language, models })
     }
 
-    fn language(&self) -> Language {
-        match self {
-            Self::English(_) => Language::English,
-            Self::Hindi(_) => Language::Hindi,
+    /// The words in 16 kHz mono audio, above all the `expected` phrases when it is unclear.
+    fn write(&self, samples: &[f32], expected: &[String]) -> Result<String> {
+        let code = match self.language {
+            Language::English => "en",
+            Language::Hindi => "hi",
+        };
+        let mut run = Transcription::new(&self.models, code, DEFAULT_BEAM)
+            .map_err(|e| anyhow!("TinyASR: {e}"))?;
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        run.set_context_phrases(&expected, 0.0);
+        run.push(samples);
+        run.finish();
+        let mut text = String::new();
+        for word in run.flatten() {
+            if !word.join && !text.is_empty() {
+                text.push(' ');
+            }
+            text += &word.text;
         }
+        Ok(match self.language {
+            Language::English => text,
+            Language::Hindi => romanize::romanize(&text),
+        })
     }
 }
 
 pub struct Recognizer {
-    model: Mutex<Model>,
-    /// The phrases to favour when Hindi audio is unclear.
+    tiny: Mutex<Tiny>,
+    cohere: OnDemand,
+    /// The phrases that TinyASR favours when audio is unclear.
     expected: Vec<String>,
 }
 
@@ -61,13 +79,21 @@ impl Recognizer {
     }
 
     pub fn new(expected: Vec<String>) -> Result<Self> {
-        let model = Mutex::new(Model::new(settings::language())?);
-        Ok(Self { model, expected })
+        Ok(Self {
+            tiny: Mutex::new(Tiny::new(settings::language())?),
+            cohere: OnDemand::default(),
+            expected,
+        })
     }
 
     /// The words so far in 16 kHz mono audio that still goes on.
     pub fn draft(&self, samples: &[f32]) -> Result<String> {
-        self.write(samples, false)
+        let tiny = self.tiny()?;
+        if tiny.language == Language::English {
+            // It is needed as soon as the speaker pauses.
+            self.cohere.prepare();
+        }
+        tiny.write(samples, &self.expected)
     }
 
     /// Transcribes 16 kHz mono audio. Hindi comes out in English letters.
@@ -75,7 +101,7 @@ impl Recognizer {
     /// The models often find nothing in a single word. Then they get another try, with
     /// silence around it, and louder too, because a quiet word is easily missed.
     pub fn transcribe(&self, samples: &[f32]) -> Result<String> {
-        let text = self.write(samples, true)?;
+        let text = self.write(samples)?;
         if !text.is_empty() || samples.len() >= SHORT {
             return Ok(text);
         }
@@ -83,41 +109,26 @@ impl Recognizer {
         let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
         let gain = (0.3 / peak.max(0.001)).max(1.0);
         let louder: Vec<f32> = samples.iter().map(|s| s * gain).collect();
-        self.write(&[&silence, &louder[..], &silence].concat(), true)
+        self.write(&[&silence, &louder[..], &silence].concat())
     }
 
-    fn write(&self, samples: &[f32], is_over: bool) -> Result<String> {
-        let mut model = self.model.lock().unwrap_or_else(PoisonError::into_inner);
+    fn write(&self, samples: &[f32]) -> Result<String> {
+        let tiny = self.tiny()?;
+        match tiny.language {
+            Language::English => self.cohere.transcribe(samples),
+            Language::Hindi => tiny.write(samples, &self.expected),
+        }
+    }
+
+    /// TinyASR for the language in the settings, which may have changed.
+    fn tiny(&self) -> Result<MutexGuard<'_, Tiny>> {
+        let mut tiny = self.tiny.lock().unwrap_or_else(PoisonError::into_inner);
         let language = settings::language();
-        if model.language() != language {
-            *model = Model::new(language)?;
+        if tiny.language != language {
+            *tiny = Tiny::new(language)?;
             tracing::info!("listening for {language:?} now");
         }
-        self.write_with(&mut model, samples, is_over)
-    }
-
-    fn write_with(&self, model: &mut Model, samples: &[f32], is_over: bool) -> Result<String> {
-        match model {
-            Model::English(moonshine) => moonshine.transcribe(samples, is_over),
-            Model::Hindi(models) => self.write_hindi(models, samples),
-        }
-    }
-
-    fn write_hindi(&self, models: &Models, samples: &[f32]) -> Result<String> {
-        let mut run =
-            Transcription::new(models, "hi", DEFAULT_BEAM).map_err(|e| anyhow!("TinyASR: {e}"))?;
-        let expected: Vec<&str> = self.expected.iter().map(String::as_str).collect();
-        run.set_context_phrases(&expected, 0.0);
-        run.push(samples);
-        run.finish();
-        let mut text = String::new();
-        for word in run.flatten() {
-            if !word.join && !text.is_empty() {
-                text.push(' ');
-            }
-            text += &word.text;
-        }
-        Ok(romanize::romanize(&text))
+        Ok(tiny)
     }
 }
 
@@ -128,22 +139,17 @@ mod tests {
     #[test]
     fn silence_has_no_words() {
         for language in [Language::English, Language::Hindi] {
-            let recognizer = Recognizer {
-                model: Mutex::new(Model::new(language).unwrap()),
-                expected: vec!["yeah done".into()],
-            };
-            let mut model = recognizer.model.lock().unwrap();
-            for is_over in [false, true] {
-                let text = recognizer.write_with(&mut model, &[0.0; RATE], is_over);
-                assert_eq!(text.unwrap(), "", "{language:?}");
-            }
+            let tiny = Tiny::new(language).unwrap();
+            let text = tiny.write(&[0.0; RATE], &["yeah done".into()]);
+            assert_eq!(text.unwrap(), "");
         }
     }
 
     #[test]
     fn runs_next_to_the_speech_detector() {
         let detector = crate::vad::Silero::new();
-        let model = Model::new(Language::English);
-        assert!(detector.is_ok() && model.is_ok());
+        let text = OnDemand::default().transcribe(&[0.0; RATE]);
+        assert!(detector.is_ok());
+        assert_eq!(text.unwrap(), "");
     }
 }
