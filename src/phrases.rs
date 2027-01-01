@@ -127,6 +127,20 @@ pub fn strip_mute(text: &str) -> Option<&str> {
     .find(|rest| is_sentence_start(text, rest.len()))
 }
 
+/// Whether "unmute" is all that was said.
+pub fn is_unmute(text: &str) -> bool {
+    [
+        "unmute",
+        "unmute rino",
+        "unmute yourself",
+        "unmute the mic",
+        "unmute it",
+    ]
+    .iter()
+    .filter_map(|phrase| sound::strip_suffix(text, phrase))
+    .any(|rest| without_lead_in(rest).is_empty())
+}
+
 /// Drops the "yeah" of "yeah, send it now".
 fn without_lead_in(mut text: &str) -> &str {
     while let Some(rest) = ["yeah", "yes", "okay", "ok", "please", "now", "and"]
@@ -391,6 +405,27 @@ mod tests {
         assert_eq!(outer_sentences("A b. C? D."), ("A b.", Some("D.")));
         assert_eq!(outer_sentences("A b"), ("A b", None));
         assert_eq!(outer_sentences(""), ("", None));
+    }
+
+    #[test]
+    fn unmute_must_be_all_that_is_said() {
+        for text in ["Unmute.", "Okay, unmute...", "Unmute yourself.", "Un-mute"] {
+            assert!(is_unmute(text), "{text}");
+        }
+        for text in [
+            "",
+            "Mute.",
+            "Unmute the video.",
+            "Can you unmute?",
+            "You're on mute.",
+            "One minute.",
+            "I knew it...",
+            "You moved.",
+            "In a minute",
+            "Remote",
+        ] {
+            assert!(!is_unmute(text), "{text}");
+        }
     }
 
     #[test]

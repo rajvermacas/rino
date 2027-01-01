@@ -7,7 +7,7 @@ use crate::{
     cohere::OnDemand,
     config::Config,
     macos::settings,
-    romanize,
+    phrases, romanize,
     sounds::{Example, Print, Sounds, Told},
 };
 use anyhow::{Result, anyhow};
@@ -107,6 +107,13 @@ impl Recognizer {
             self.cohere.prepare();
         }
         tiny.write(samples, &self.expected)
+    }
+
+    /// Whether this is only the wish to be unmuted. The big model never runs for it, and
+    /// nobody learns what else was said.
+    pub fn is_unmute(&self, samples: &[f32]) -> Result<bool> {
+        let text = self.tiny()?.write(samples, &["unmute".to_owned()])?;
+        Ok(phrases::is_unmute(&text))
     }
 
     /// Whether this is one of the speaker's sounds without words, such as a cough. `rough`

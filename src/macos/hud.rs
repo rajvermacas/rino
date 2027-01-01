@@ -271,6 +271,11 @@ pub fn mute() {
     MUTED.store(true, Ordering::Relaxed);
 }
 
+/// Does what the Unmute button does.
+pub fn unmute() {
+    MUTED.store(false, Ordering::Relaxed);
+}
+
 /// Mutes Rino, or unmutes it.
 pub fn toggle_mute() {
     MUTED.fetch_xor(true, Ordering::Relaxed);

@@ -1,6 +1,7 @@
 //! The hands-free loop: start phrase, dictation, routing, preview, paste.
 
 use crate::{
+    audio,
     config::{self, Config},
     hex::{Dictation, Hex},
     judge::Judge,
@@ -25,6 +26,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 const MAX_CHOICES: usize = 5;
 const MAX_LAST_BOXES: usize = 20;
+/// Longer speech is not just "unmute", so it is not even looked at.
+const LONGEST_UNMUTE: usize = audio::RATE * 4;
 const POLL: Duration = Duration::from_millis(30);
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
@@ -64,6 +67,48 @@ async fn until_taught() {
     while !settings::wants_to_teach() {
         sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Waits until "unmute" is said while Rino is muted. The microphone is off while nobody is
+/// there. It never ends if the microphone can't be used: the button still works.
+async fn until_asked_to_unmute(
+    config: &Config,
+    hex: &Hex,
+    recognizer: Option<&Recognizer>,
+    vad: &mut Silero,
+) {
+    let Some(recognizer) = recognizer else {
+        return std::future::pending().await;
+    };
+    loop {
+        if hud::is_muted() && !window::is_away() {
+            match hear_unmute(config, hex, recognizer, vad).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => tracing::warn!("can't hear \"unmute\": {e:#}"),
+            }
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Whether "unmute" was said before the user went away.
+async fn hear_unmute(
+    config: &Config,
+    hex: &Hex,
+    recognizer: &Recognizer,
+    vad: &mut Silero,
+) -> Result<bool> {
+    let mut listener = Listener::open(config, hex, Some(recognizer), vad)?;
+    while !window::is_away() {
+        if let Some(speech) = listener.next_utterance().await?
+            && speech.len() < LONGEST_UNMUTE
+            && recognizer.is_unmute(&speech)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Waits until Clear is clicked.
@@ -256,7 +301,7 @@ impl App {
                     },
                 )
             };
-            // When muted, the listener is dropped, which releases the microphone.
+            // When muted, the listener is dropped, and with it what was being said.
             let wake: Result<_> = tokio::select! {
                 biased;
                 () = until_paused(true) => {
@@ -264,9 +309,17 @@ impl App {
                     // A click from before is not about the text shown now.
                     hud::take_click();
                     hud::muted(unsent.text(""));
+                    let recognizer = self.recognizer.as_ref();
+                    let mut asked =
+                        pin!(until_asked_to_unmute(&self.config, &self.hex, recognizer, &mut vad));
                     loop {
                         tokio::select! {
                             () = until_paused(false) => break,
+                            () = &mut asked => {
+                                tracing::info!("unmuted by voice");
+                                hud::unmute();
+                                break;
+                            }
                             () = until_taught() => break,
                             () = until_cleared() => {
                                 tracing::info!("cleared while muted");

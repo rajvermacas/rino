@@ -15,7 +15,8 @@ chooses the window, pastes the text and presses Return, without waiting. Until i
 pastes, "cancel" or the Cancel button stops it, and if you go on talking, so does the message.
 
 A small pill stays at the bottom right, over every app; drag it anywhere. Its **Mute** button turns
-Rino's microphone off until you press **Unmute**. Control-Option-M does the same from any app. Text not yet sent
+Rino off until you press **Unmute** or say "unmute": until then it listens for that word alone, on your Mac, and keeps
+nothing else. Control-Option-M does the same from any app. Text not yet sent
 stays, and **Clear** deletes it, also while muted.
 
 Any other closing remark works too, such as "that's everything from my side" or "bhej do".
@@ -54,7 +55,7 @@ instead, set `require_start_phrase = true`; `rino learn` then adapts it to your 
 | "Hey Claude", "Hey browser", or "Slack, ..." | goes to that alias |
 | "... cancel prompt, yeah done" | throws the dictation away |
 | nothing, with the display off or the Mac locked | Rino stops listening until you are back |
-| "mute yourself" | mutes Rino and keeps the text; press Unmute to go on |
+| "mute yourself" | mutes Rino and keeps the text; say "unmute" or press Unmute to go on |
 | "pin claude" / "unpin" (then the stop phrase) | keeps sending to one alias |
 | "cancel", or a number when asked | answers the preview |
 
