@@ -41,6 +41,13 @@ Say "in a side chat, ask what this means" or "btw, what does this mean", and Rin
 Say "close the side chat" or "press escape", and Rino presses Esc in the window in front.
 If no side chat is open, Esc may stop what the assistant is doing.
 
+Say "make a note of ..." or "..., make a note of it", and Rino adds that to the end of the note
+"Rino Notes" in Apple Notes, which it makes if there is none, and shows it. Like a message, it
+waits until you have finished. Rino only adds to plain text: once that note has a
+picture, a checklist or a lock, for example, it goes on in "Rino Notes 2". If Notes fails, your words stay
+in the panel and **Send** tries again. The first time, macOS asks whether Rino may control
+Notes. This needs the LLM.
+
 If Rino misses the stop phrase, press **Send** in the panel instead. **Copy** puts all of the
 text so far on the clipboard.
 

@@ -15,7 +15,7 @@ LOG = """\
 2026-01-01T10:00:04.000000Z  INFO rino::wake: sent after a pause of 2s
 2026-01-01T10:00:06.000000Z  INFO rino::wake: speech began in Notes
 2026-01-01T10:00:09.000000Z  INFO rino::wake: heard English "And so is the footer."
-2026-01-01T10:00:10.000000Z  INFO rino::wake: Reading { kind: Message, state: Cut, text: None } after 1s
+2026-01-01T10:00:10.000000Z  INFO rino::check: Reading { kind: Message, state: Cut, text: None } after 1s
 2026-01-01T10:00:15.000000Z  INFO rino::wake: sent by click
 2026-01-01T10:09:00.000000Z  INFO rino::wake: speech began in Notes
 2026-01-01T10:09:01.000000Z  INFO rino::wake: heard English "Hello."

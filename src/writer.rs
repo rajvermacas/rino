@@ -42,12 +42,13 @@ const READ: &str = r#"You sit between a speaker and the text boxes on their scre
 The words come from a weak speech recogniser. It mishears words and names, and its punctuation and capitals only show where they paused, never whether they are finished. They may speak English, Hindi or both.
 
 Answer only with JSON:
-{"kind": "message" | "open" | "click" | "write" | "steps" | "escape" | "language" | "hello", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "why": string | null, "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
+{"kind": "message" | "open" | "click" | "write" | "steps" | "escape" | "language" | "hello" | "note", "what": text or null, "ending": the last sentence as they meant it, "state": "cut" | "open" | "done" | "send", "why": string | null, "leave_out": [...], "side": string | null, "box": number | null, "text": string | null, "begun": string | null}
 
 kind - who should act on the words, the reader of a box or you?
 "message": the reader. Nearly always. Look at the app and window: in a code editor, a terminal or a chat with an assistant, the reader is an assistant that can search, write, open, run and change things itself, so work is for it. Questions, answers and remarks are messages everywhere.
 The others are for you to do, on this Mac, now, when the words only make sense as using the Mac or the page in front. "open": bring up an app; what: its exact name in apps. "click": use one control of this window or page, whatever it does, such as moving on or starting something new. "write": make up a text or do a search in a box of this window, not what they dictated themselves: that stays a message, also when they say which box, app or terminal to send it to; box: which one, always; what: "return" for a search or chat, "send" for a comment, reply or mail, which a button posts, "nothing" for a form or note. "escape": press the Esc key once in this window. They name the key, or they want to get out of, close or cancel the side chat (btw) that is open beside the conversation. Asking something in a side chat is a message, and so is wanting to open one, which is never a click: until they say what to ask in it, its state is "cut". So is anything about the Esc key that the reader should explain, build or fix. "steps": more than one of these, one after another, or one of these and then something for the reader, or a website to go to. "language": change the language you, the voice app Rino, listen for; what: "english", "hindi" or null.
 "hello": they only want to know whether you, Rino, are on and hear them: a bare greeting, or asking if you are there or can hear them, with nothing for the reader. Once they add anything for the reader, it is a message.
+"note": they want you, Rino, to keep something for them in their own notes. They may ask before or after saying it: in "the cache is too small, make a note of it", the note is all that came before. With a separate message before the note, it is still "note", not "steps", and that message is begun. You only write down what they say: if the reader has to find out, or do some work, to know what to note, all of it is a message. So is noting or documenting something in a file, app or project of the reader, and talking about notes. If they stop before saying what to note, as in "make a note that", the state is "cut"; if they ask to note "it" or "this" and nothing was said before, it is "done" and text null.
 If the input has step true, it is one step of a request: never "steps".
 
 state - are they done speaking? Look at how the last sentence ends, not at how good the message is. People speak loosely: they ramble, repeat themselves, start over, change the subject and leave earlier sentences broken. None of that makes a message unfinished. You don't see the conversation, so the reader may well know what "it" or "the other one" is, and misheard words hide a sense that was there: that isn't for you to judge.
@@ -58,15 +59,15 @@ state - are they done speaking? Look at how the last sentence ends, not at how g
 
 why - only when the state is "cut" or "open": tell the speaker what you are still waiting for, in plain English and at most 12 words, naming the words of theirs that made you think so. Otherwise null.
 
-leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, that it should be sent, thinking aloud to you. Nothing else.
+leave_out - the parts said to you rather than to the reader, copied exactly: where to put it, the request to note it, that it should be sent, thinking aloud to you. Nothing else.
 
 side - only for a message: the words, copied exactly, with which they ask for it to go in a side chat, a separate quick question beside the main conversation with the assistant. They may call it a side chat or "btw", which the recogniser may mishear, and both mean the same. It belongs to the conversation they are in, such as the one in the terminal. Another chat panel in the window, such as Copilot, is not a side chat: they name it when they want it. Not again in leave_out, and not in text. If they are only talking about side chats, or don't mention one, null.
 
 box - the box they tell you to use, if they do; otherwise null for a message. A terminal with a sign such as ✳ or ◑ in its name runs Claude Code.
 
-text - for a message, unless its state is "cut": the message they meant, as a skilled writer would type it for them. You get a recogniser's guess at the sounds. It writes wrong words as neatly as right ones, with capitals like names, so neat is no proof. Whenever a word or name is odd for this speaker, this reader or the sentence, say it aloud and find what sounds like it and does make sense; technical words and products are misheard most. Then make it clear and well put: no fillers, repetitions or false starts, the last version where they corrected themselves, sentences in good order. Keep all they ask, state and doubt, and add nothing of your own, no answers. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters. Otherwise null.
+text - for a message or a note, unless its state is "cut": the message or note they meant, without asking you to note it, as a skilled writer would type it for them. You get a recogniser's guess at the sounds. It writes wrong words as neatly as right ones, with capitals like names, so neat is no proof. Whenever a word or name is odd for this speaker, this reader or the sentence, say it aloud and find what sounds like it and does make sense; technical words and products are misheard most. Then make it clear and well put: no fillers, repetitions or false starts, the last version where they corrected themselves, sentences in good order. Keep all they ask, state and doubt, and add nothing of your own, no answers. Same language in the same alphabet, so Hindi in Latin letters stays in Latin letters. Otherwise null.
 
-begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for or write is no such message. Otherwise null."#;
+begun - only when you are to do something: a separate message to the reader that they had begun before they asked you, so that it isn't lost. What you are to do, search for, write or note is no such message. Otherwise null."#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +102,8 @@ pub enum Kind {
     Language,
     /// To know whether Rino hears them.
     Hello,
+    /// To have them kept in Apple Notes.
+    Note,
 }
 
 /// What the speaker sees.
@@ -214,11 +217,18 @@ impl Reading {
         self.text = None;
     }
 
-    /// What to type for `said`: the tidied text, or the speaker's own words if there is
-    /// none or it can't be just that. Empty if all of it was for Rino.
+    /// What to type or note for `said`: the tidied text, or the speaker's own words if there
+    /// is none or it can't be just that. Empty if all of it was for Rino.
     pub fn message(&self, said: &str) -> String {
         let own = self.own_words(said);
         let tidied = self.text.as_deref().map_or("", str::trim);
+        if self.kind == Kind::Note && tidied.contains(char::is_alphanumeric) {
+            // With what stays a message, it has to be all that was said.
+            let all = format!("{tidied} {}", self.begun().unwrap_or_default());
+            if is_tidied(&own, all.trim()) || is_tidied(said, all.trim()) {
+                return tidied.to_owned();
+            }
+        }
         if own.is_empty() || !tidied.contains(char::is_alphanumeric) {
             return own;
         }
@@ -334,7 +344,7 @@ fn reading_schema() -> Value {
         "additionalProperties": false,
         "required": ["kind", "what", "ending", "state", "why", "leave_out", "side", "box", "text", "begun"],
         "properties": {
-            "kind": {"enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"], "type": "string"},
+            "kind": {"enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello", "note"], "type": "string"},
             "what": {"type": ["string", "null"]},
             // Unused: writing it down first makes the LLM judge the state better.
             "ending": {"type": "string"},
@@ -704,6 +714,133 @@ mod tests {
             reading_of(only_for_rino).unwrap().message("Use the chat."),
             ""
         );
+    }
+
+    #[test]
+    fn a_note_is_what_was_said_without_the_request() {
+        let note = |said: &str, fields: Value| {
+            let mut reply = json!({"kind": "note", "state": "done", "box": null});
+            let fields = fields.as_object().unwrap().clone();
+            reply.as_object_mut().unwrap().extend(fields);
+            reading_of(&reply.to_string()).unwrap().message(said)
+        };
+        let after = "Make a note of that the, the cache is too small";
+        let before = "The the cache is too small. Make a note of it";
+        let text = "The cache is too small.";
+        for (said, request) in [
+            (after, "Make a note of that"),
+            (before, "Make a note of it"),
+        ] {
+            assert_eq!(
+                note(said, json!({"text": text, "leave_out": [request]})),
+                text
+            );
+            assert_eq!(note(said, json!({"text": text})), text);
+            // The LLM may take the note for a part of the request.
+            assert_eq!(note(said, json!({"text": text, "leave_out": [said]})), text);
+        }
+        // Cut off, and the speaker pressed Send.
+        let own = note(after, json!({"leave_out": ["Make a note of that"]}));
+        assert_eq!(own, "the, the cache is too small");
+        let nothing = json!({"leave_out": ["Make a note of it"]});
+        assert_eq!(note("Make a note of it", nothing), "");
+        // What stays a message is missing from the note, but isn't lost.
+        let both = "Please rename the login page to sign in and add a test for it. Make a note that milk is out";
+        let begun = "Please rename the login page to sign in and add a test for it.";
+        let fields = json!({"text": "Milk is out.", "begun": begun});
+        assert_eq!(note(both, fields), "Milk is out.");
+        assert_eq!(note(both, json!({"text": "Milk is out."})), both);
+    }
+
+    #[tokio::test]
+    #[ignore = "asks the real LLM; needs OPENCODE_API_KEY"]
+    async fn the_llm_knows_a_note() {
+        let config = crate::config::Config::load(None).unwrap().llm;
+        let scene = Scene {
+            app: "Visual Studio Code".into(),
+            title: "✳ Claude Code".into(),
+            boxes: vec!["Terminal: ✳ Claude Code".into()],
+            apps: ["Notes", "Safari", "Visual Studio Code"]
+                .map(String::from)
+                .into(),
+        };
+        use Kind::{Message, Note, Open, Steps};
+        use State::{Cut, Done};
+        let mut wrong = 0;
+        for (said, kind, state) in [
+            (
+                "Make a note of that the smart turn classifier needs to be trained and compared with the installed classifier.",
+                Note,
+                Done,
+            ),
+            (
+                "This smart turn needs to be compared against the logistic regression. Make a note of it.",
+                Note,
+                Done,
+            ),
+            (
+                "The backup runs at three. It failed twice this week. We should move it to five. Note that down.",
+                Note,
+                Done,
+            ),
+            ("Yeh cache bahut chhota hai, isko note kar lo.", Note, Done),
+            (
+                "Make a note of that the cache is too small because the.",
+                Note,
+                Cut,
+            ),
+            ("Make a note.", Note, Cut),
+            ("Make a note of it.", Note, Done),
+            (
+                "Please fix the login bug and run the tests. Also, make a note that I have to renew the domain on Friday.",
+                Note,
+                Done,
+            ),
+            ("Add a notes field to the settings page.", Message, Done),
+            (
+                "Compare the two classifiers and make a note of it in the README.",
+                Message,
+                Done,
+            ),
+            (
+                "Fix the crash, and make a note of which tests failed so that we can look at them later.",
+                Message,
+                Done,
+            ),
+            (
+                "Run the tests and make a note of how long each one takes.",
+                Message,
+                Done,
+            ),
+            (
+                "Rename the button to save. And note down for me that the designer is away until Monday.",
+                Note,
+                Done,
+            ),
+            (
+                "When I say make a note of it, the app should open Apple Notes.",
+                Message,
+                Done,
+            ),
+            ("Why is the login page so slow?", Message, Done),
+            ("Open Notes.", Open, Done),
+            ("Open Safari.", Open, Done),
+            ("Open Safari and search for tigers.", Steps, Done),
+        ] {
+            let reading = read(&config, said, &scene, Some(0)).await.unwrap();
+            let is_right = (reading.kind, reading.state) == (kind, state);
+            wrong += usize::from(!is_right);
+            println!(
+                "{} {said}\n     {:?} {:?} {:?} begun {:?} why {:?}",
+                if is_right { "ok  " } else { "BAD " },
+                reading.kind,
+                reading.state,
+                reading.message(said),
+                reading.begun,
+                reading.why,
+            );
+        }
+        assert_eq!(wrong, 0);
     }
 
     #[test]

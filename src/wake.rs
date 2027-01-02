@@ -2,9 +2,10 @@
 
 use crate::{
     audio::{Mic, RATE},
+    check::{BY_REMARK, Check, Fate, end, scene},
     chime::{self, Chime},
     config::Config,
-    feedback::{Pause, now_ms},
+    feedback::Pause,
     hex::Hex,
     loudness::Usual,
     macos::{
@@ -13,19 +14,18 @@ use crate::{
         inject, settings,
         window::{self, Installed},
     },
+    notes,
     phrases::{self, Exact, Wake},
     recordings::{self, Recording},
     router::Chooser,
     run, setup, sound,
-    speech::{Language, Recognizer, Voice},
+    speech::{Language, Recognizer},
     vad::{FRAME, Segmenter, Silero, Utterance},
-    writer::{self, Kind, Reading, Scene, State, Step},
+    writer::{self, Kind, Reading, State, Step},
 };
 use anyhow::{Result, ensure};
-use serde::Serialize;
-use serde_json::json;
 use std::time::{Duration, Instant};
-use tokio::{process::Command, task::JoinSet};
+use tokio::process::Command;
 
 /// Speech this long is checked before it ends. Without the start phrase the
 /// rest is never transcribed.
@@ -34,16 +34,8 @@ const EARLY_CHECK: usize = RATE * 2;
 const KEPT_AUDIO: Duration = Duration::from_secs(9);
 /// Half a second.
 const QUIET_FRAMES: usize = 16;
-/// How long the speaker is silent before a message is sent by itself, on top of the
-/// pause that ends a stretch of speech. Most pauses to think are shorter.
-const DONE_SILENCE: Duration = Duration::from_millis(2000);
-const OPEN_SILENCE: Duration = Duration::from_millis(5000);
-/// Why Rino waits when only the voice says so.
-const VOICE_GOES_ON: &str = "Your voice sounds like there is more to come.";
 /// Answers "hello".
 const CHIME: &str = "/System/Library/Sounds/Glass.aiff";
-/// What the panel says when silence alone sends nothing.
-const BY_REMARK: &str = "Say “send it now” to send";
 /// How often a step is tried.
 const STEP_TRIES: usize = 3;
 const POLL: Duration = Duration::from_millis(30);
@@ -250,19 +242,6 @@ fn ending(text: &str, config: &Config) -> Ending {
     Ending::None
 }
 
-/// What the LLM is told about `window` and the boxes in it.
-fn scene(window: Option<&Focus>, targets: &[Target]) -> Scene {
-    Scene {
-        app: window.map_or("", Focus::app_name).to_owned(),
-        title: window.map(Focus::title).unwrap_or_default(),
-        boxes: targets.iter().map(|t| t.info.option()).collect(),
-        apps: window::installed_apps()
-            .into_iter()
-            .map(|a| a.name)
-            .collect(),
-    }
-}
-
 /// What became of something said.
 #[derive(Debug, PartialEq)]
 enum Outcome {
@@ -279,6 +258,8 @@ enum Outcome {
     Rest(String),
     /// This step didn't work.
     Stopped(String),
+    /// The note wasn't taken, for this reason.
+    NotNoted(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -291,299 +272,6 @@ pub enum Message {
         draft: Option<Draft>,
     },
     Aborted,
-}
-
-/// What became of the message after a pause, which shows whether its state was right.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Fate {
-    /// The speaker went on before it was sent.
-    WentOn,
-    /// Sent because the speaker was silent.
-    SentBySilence,
-    /// Sent because the speaker said so.
-    SentByVoice,
-    SentByClick,
-    /// It was for Rino, which did it or tried to.
-    CarriedOut,
-    /// It had nothing but closing words.
-    Nothing,
-    Cleared,
-    Canceled,
-    /// The panel was muted, for example.
-    Dropped,
-}
-
-/// The LLM's view of the message at a pause.
-struct Check {
-    /// Stands for this pause in the log: when it was, in ms.
-    pause: u64,
-    fate: Option<Fate>,
-    /// All that was said.
-    heard: String,
-    /// The message, if it ends with well-known closing words. Only for when the LLM fails.
-    ended: Option<String>,
-    targets: Vec<Target>,
-    /// Whether it may be a request: nothing said before it was a message.
-    may_ask: bool,
-    /// Stops when this is dropped.
-    task: JoinSet<Result<Reading>>,
-    reading: Option<Reading>,
-    /// How long after the pause the LLM answered or failed, in ms.
-    answered_after: Option<u64>,
-    /// How finished the speaker sounded, if Rino has learned that.
-    voice: Option<Voice>,
-    quiet_since: Instant,
-    /// What was said before the pause, if the speaker wants it kept.
-    recording: Option<Recording>,
-}
-
-impl Drop for Check {
-    fn drop(&mut self) {
-        // `scripts/rino_eval.py collect` learns from these lines.
-        let end = json!({
-            "pause": self.pause,
-            "fate": self.fate.unwrap_or(Fate::Dropped),
-            "after_ms": now_ms().saturating_sub(self.pause),
-        });
-        tracing::info!("pause {end}");
-        self.keep_recording();
-    }
-}
-
-/// Notes what became of the message at the last pause, if there was one.
-fn end(check: &mut Option<Check>, fate: Fate) {
-    if let Some(check) = check {
-        check.end(fate);
-    }
-}
-
-impl Check {
-    fn start(
-        config: &Config,
-        heard: String,
-        window: Option<&Focus>,
-        quiet_since: Instant,
-        may_ask: bool,
-    ) -> Self {
-        let targets = window.map(Focus::targets).unwrap_or_default();
-        let scene = scene(window, &targets);
-        let mut task = JoinSet::new();
-        let ended = phrases::strip_stop(&heard, config).map(str::to_owned);
-        let (config, text) = (config.llm.clone(), heard.clone());
-        let pause = now_ms();
-        task.spawn(async move {
-            match writer::read(&config, &text, &scene, Some(pause)).await {
-                Ok(reading) => Ok(reading),
-                Err(e) => {
-                    tracing::info!("asking again: {e:#}");
-                    writer::read(&config, &text, &scene, Some(pause)).await
-                }
-            }
-        });
-        Self {
-            pause,
-            fate: None,
-            heard,
-            ended,
-            targets,
-            may_ask,
-            task,
-            reading: None,
-            answered_after: None,
-            voice: None,
-            quiet_since,
-            recording: None,
-        }
-    }
-
-    /// Keeps the speech if it shows whether the speaker had finished.
-    fn keep_recording(&self) {
-        let (Some(recording), Some(fate)) = (&self.recording, self.fate) else {
-            return;
-        };
-        if matches!(
-            fate,
-            Fate::Nothing | Fate::Cleared | Fate::Canceled | Fate::Dropped
-        ) {
-            return;
-        }
-        let reading = self.reading.as_ref();
-        // What the speaker wanted shows in what they did next. The rest is what Rino did.
-        let about = json!({
-            "message": recording.message,
-            "pause": self.pause,
-            "fate": fate,
-            "after_ms": now_ms().saturating_sub(self.pause),
-            "text": recording.text,
-            "heard": self.heard,
-            "state": reading.map(|r| format!("{:?}", r.state)),
-            "why": reading.and_then(|r| r.why.as_deref()),
-            "kind": reading.map(|r| format!("{:?}", r.kind)),
-            "would_send": reading.map(|r| r.message(&self.heard)),
-            "only_closing": self.is_only_closing(),
-            // Without a state, this tells a failed LLM from one that had no time to answer.
-            "answered_after_ms": self.answered_after,
-            "voice": self.voice.map(|v| v.score),
-            "waits_for_voice": self.waits_for_voice(),
-            "language": format!("{:?}", settings::language()),
-            "version": settings::version(),
-            "model": settings::model(),
-            "effort": settings::effort(),
-        });
-        if let Err(e) = recordings::keep(recording, self.pause, &about) {
-            tracing::warn!("couldn't keep a recording: {e:#}");
-        }
-    }
-
-    /// Notes what became of it. The first time counts.
-    fn end(&mut self, fate: Fate) {
-        self.fate.get_or_insert(fate);
-    }
-
-    /// Whether an answer came just now, or the LLM failed.
-    fn poll(&mut self) -> bool {
-        let Some(answer) = self.task.try_join_next() else {
-            return false;
-        };
-        self.answered_after = Some(now_ms().saturating_sub(self.pause));
-        match answer {
-            Ok(Ok(mut reading)) => {
-                tracing::info!("{reading:?} after {:?}", self.quiet_since.elapsed());
-                if reading.kind != Kind::Message && !self.may_ask {
-                    reading.make_message();
-                }
-                self.reading = Some(reading);
-            }
-            Ok(Err(e)) => tracing::warn!("only a closing remark sends this: {e:#}"),
-            Err(e) => tracing::warn!("only a closing remark sends this: {e}"),
-        }
-        true
-    }
-
-    /// Whether what comes next may still make a request of it.
-    fn is_undecided(&self) -> bool {
-        let is_cut = |r: &Reading| r.state == State::Cut;
-        self.may_ask && self.reading.as_ref().is_none_or(is_cut)
-    }
-
-    /// Whether it asks Rino to do something, and is finished.
-    fn is_request(&self) -> bool {
-        let is_request = |r: &Reading| r.kind != Kind::Message && r.state != State::Cut;
-        self.may_ask && self.reading.as_ref().is_some_and(is_request)
-    }
-
-    /// Whether there was nothing to send but "send it now".
-    fn is_only_closing(&self) -> bool {
-        let Some(reading) = &self.reading else {
-            return self.task.is_empty() && self.ended.as_deref() == Some("");
-        };
-        // Naming a box is no closing remark.
-        reading.state == State::Send
-            && reading.place.is_none()
-            && !reading.has_instruction()
-            && reading.message(&self.heard).is_empty()
-    }
-
-    /// Whether the LLM is done with it and there is something to send.
-    fn is_sendable(&self) -> bool {
-        let message = self.reading.as_ref().map(|r| r.message(&self.heard));
-        self.task.is_empty() && message.is_none_or(|m| !m.is_empty())
-    }
-
-    /// What becomes of it if the speaker stays silent, for the panel.
-    fn status(&self) -> String {
-        let Some(reading) = &self.reading else {
-            let is_asked = !self.task.is_empty();
-            return if is_asked {
-                "Understanding…"
-            } else {
-                BY_REMARK
-            }
-            .to_owned();
-        };
-        let is_empty = reading.message(&self.heard).is_empty();
-        let state = self.state().filter(|_| !is_empty).unwrap_or(State::Cut);
-        let name = state.name();
-        match state {
-            State::Cut => format!("{name} · go on"),
-            State::Done | State::Send => name.to_owned(),
-            State::Open => {
-                let left = OPEN_SILENCE.saturating_sub(self.quiet_since.elapsed());
-                format!("{name} · {} s", left.as_millis().div_ceil(1000))
-            }
-        }
-    }
-
-    /// Whether only the voice makes Rino wait longer: the words sound finished to the LLM.
-    fn waits_for_voice(&self) -> bool {
-        let reading = self.reading.as_ref();
-        reading.is_some_and(|r| is_held_by_voice(r.kind, r.state, self.voice))
-    }
-
-    /// What the words and the voice say together.
-    fn state(&self) -> Option<State> {
-        if self.waits_for_voice() {
-            return Some(State::Open);
-        }
-        self.reading.as_ref().map(|r| r.state)
-    }
-
-    /// Why it isn't sent at once. Empty if it is, or if that is unknown.
-    fn why(&self) -> String {
-        if self.waits_for_voice() {
-            return VOICE_GOES_ON.to_owned();
-        }
-        self.reason()
-    }
-
-    /// The LLM's reason to wait, if it has one.
-    fn reason(&self) -> String {
-        let reading = self.reading.as_ref();
-        let reading = reading.filter(|r| matches!(r.state, State::Cut | State::Open));
-        let why = reading.and_then(|r| r.why.as_deref());
-        why.map_or("", str::trim).to_owned()
-    }
-
-    /// Whether to send the message now.
-    fn is_due(&self) -> bool {
-        let Some(reading) = &self.reading else {
-            let is_message = self.ended.as_ref().is_some_and(|m| !m.is_empty());
-            return self.task.is_empty() && is_message;
-        };
-        // Only words for Rino so far, such as "send this to the terminal".
-        if reading.message(&self.heard).is_empty() {
-            return false;
-        }
-        let silence = match self.state().unwrap_or(reading.state) {
-            State::Send => return true,
-            State::Cut => return false,
-            State::Open => OPEN_SILENCE,
-            State::Done => DONE_SILENCE,
-        };
-        self.quiet_since.elapsed() >= silence
-    }
-
-    /// What was said, without closing words at the end.
-    fn said(&self) -> &str {
-        match (&self.reading, &self.ended) {
-            (Some(reading), _) => reading.without_closing(&self.heard),
-            (None, Some(message)) => message,
-            (None, None) => &self.heard,
-        }
-    }
-
-    /// What to type. `None` if the LLM failed, or left nothing over.
-    fn exact(&self) -> Option<Exact> {
-        let reading = self.reading.as_ref()?;
-        let text = reading.typed(&self.heard);
-        let place = reading.place.and_then(|n| n.checked_sub(1));
-        (!text.is_empty()).then(|| Exact {
-            text,
-            input: place.and_then(|i| self.targets.get(i)?.input.clone()),
-            has_instruction: reading.has_instruction(),
-        })
-    }
 }
 
 /// A message that goes on after what sounded like its end.
@@ -884,6 +572,10 @@ impl<'a> Listener<'a> {
                     let said = draft.text("");
                     // A click after more was said is no remark on the last pause.
                     let of_all = check.as_ref().is_some_and(|c| c.heard == said);
+                    if of_all && check.as_ref().is_some_and(Check::is_note) {
+                        is_clicked = true;
+                        continue;
+                    }
                     let fate = if of_all {
                         Fate::SentByClick
                     } else {
@@ -1037,7 +729,8 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
             } else if let Some(now) = check.as_mut().filter(|_| !is_speaking) {
                 let is_read = now.poll();
-                if is_read && now.is_request() {
+                let is_due = is_clicked || now.is_due() && !is_doubtful;
+                if is_read && now.is_request() || now.is_note() && is_due {
                     let started = Instant::now();
                     let outcome = self.carry_out(started_in.as_ref(), now).await;
                     shown.clear();
@@ -1051,8 +744,16 @@ impl<'a> Listener<'a> {
                         continue;
                     }
                     self.forget_old_audio(started)?;
+                    if let Outcome::NotNoted(why) = outcome {
+                        // The words stay, and Send tries again.
+                        now.problem = Some(why);
+                        is_clicked = false;
+                        hud::take_click();
+                        continue;
+                    }
                     let begun = now.reading.as_ref().and_then(Reading::begun);
                     let rest = left_to_say(&outcome, begun);
+                    let is_note = now.is_note();
                     *draft = Draft::default();
                     now.end(Fate::CarriedOut);
                     check = None;
@@ -1060,7 +761,10 @@ impl<'a> Listener<'a> {
                     // Send has nothing left to send.
                     hud::take_click();
                     // What comes next belongs here, such as in the app that was opened.
-                    *started_in = ax::focus();
+                    // A message begun before a note still belongs where it began.
+                    if !is_note || rest.is_none() {
+                        *started_in = ax::focus();
+                    }
                     let is_ready = matches!(outcome, Outcome::Rest(_));
                     match outcome {
                         Outcome::Stopped(step) => {
@@ -1183,6 +887,8 @@ impl<'a> Listener<'a> {
                     return Ok(Outcome::Rest(text));
                 }
                 Ok(Outcome::Stopped(what)) => return Ok(Outcome::Stopped(what)),
+                // It is read again as a note of its own, so that its words stay.
+                Ok(Outcome::NotNoted(_)) => return Ok(Outcome::Rest(text)),
                 Ok(_) => return Ok(Outcome::Stopped(text)),
                 Err(e) => {
                     tracing::warn!("step {}: {e:#}", i + 1);
@@ -1252,6 +958,18 @@ impl<'a> Listener<'a> {
                     // Tokio cleans up after it, so nothing waits for the sound to end.
                     Command::new("/usr/bin/afplay").arg(CHIME).spawn()?;
                     Ok(Outcome::Told("I'm here", "Rino hears you.".into()))
+                }
+                (Kind::Note, _) => {
+                    let note = reading.message(said);
+                    if note.is_empty() {
+                        return Ok(Outcome::Told("Nothing to note", "Say what to note in the same message. For example: “Make a note that the tests are slow.”".into()));
+                    }
+                    busy("Noting…", &note);
+                    // Another step may need the window that is in front now.
+                    Ok(match notes::add(&note, !is_step).await {
+                        Ok(()) => Outcome::Told("Noted", note),
+                        Err(e) => Outcome::NotNoted(e.to_string()),
+                    })
                 }
                 (Kind::Escape, Some(window)) => {
                     if hud::is_cancelled() {
@@ -1382,31 +1100,9 @@ impl<'a> Listener<'a> {
     }
 }
 
-/// The voice only makes a finished message wait a bit longer. It can't send anything, stop
-/// "send it now", or hold up a request to Rino.
-fn is_held_by_voice(kind: Kind, state: State, voice: Option<Voice>) -> bool {
-    kind == Kind::Message && state == State::Done && voice.is_some_and(|v| v.is_unfinished)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_voice_only_holds_up_a_finished_message() {
-        let voice = |is_unfinished| {
-            Some(Voice {
-                score: 0.5,
-                is_unfinished,
-            })
-        };
-        assert!(is_held_by_voice(Kind::Message, State::Done, voice(true)));
-        assert!(!is_held_by_voice(Kind::Message, State::Done, voice(false)));
-        assert!(!is_held_by_voice(Kind::Message, State::Done, None));
-        for state in [State::Send, State::Cut, State::Open] {
-            assert!(!is_held_by_voice(Kind::Message, state, voice(true)));
-        }
-    }
 
     #[test]
     fn keeps_what_was_begun_before_a_request() {

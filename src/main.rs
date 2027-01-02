@@ -1,4 +1,5 @@
 mod audio;
+mod check;
 mod chime;
 mod cohere;
 mod config;
@@ -9,6 +10,7 @@ mod judge;
 mod loudness;
 mod macos;
 mod mel;
+mod notes;
 mod onnx;
 mod phrases;
 mod pin;

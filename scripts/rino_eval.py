@@ -142,7 +142,7 @@ def extract_json_value(text: str):
 # Speech this soon after a message was sent may be the rest of it.
 SOON_S = 8.0
 
-LINE_RE = re.compile(r"(\S+)\s+INFO (rino::wake|rino::run|rino::writer): (.*)")
+LINE_RE = re.compile(r"(\S+)\s+INFO (rino::wake|rino::check|rino::run|rino::writer): (.*)")
 HEARD_RE = re.compile(r'heard (?:English|Hindi) "(.*)"$')
 READING_STATE_RE = re.compile(r"Reading \{.*state: (\w+).*\} after")
 
@@ -180,7 +180,7 @@ def parse_logs(log_paths: list[Path]):
             if mod == "rino::writer":
                 asked = read_request(msg)
                 request = asked or request
-            elif mod == "rino::wake":
+            elif mod in ("rino::wake", "rino::check"):
                 if msg.startswith("speech began"):
                     began = ts
                     continue
@@ -610,7 +610,7 @@ def reading_schema() -> dict:
         "required": ["kind", "what", "ending", "state", "why", "leave_out", "side", "box", "text", "begun"],
         "properties": {
             "kind": {
-                "enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello"],
+                "enum": ["message", "open", "click", "write", "steps", "escape", "language", "hello", "note"],
                 "type": "string",
             },
             "what": {"type": ["string", "null"]},
