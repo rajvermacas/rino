@@ -1,6 +1,6 @@
 ---
 name: rino-recordings
-description: Turn Rino's saved recordings into a correctly labelled dataset of finished and unfinished pauses. Works out what the speaker meant at each pause, what Rino did, and for which prompt. Use when asked to check, audit or label Rino's recordings, count the pauses collected, find where Rino misjudged Complete or Incomplete, or prepare data to train or test a finished/unfinished model. Also use it to go through the feedback (likes, dislikes and reasons) given on sent messages.
+description: Turn Rino's saved recordings into a correctly labelled dataset of finished and unfinished pauses. Works out what the speaker meant at each pause, what Rino did, and for which prompt. Use when asked to check, audit or label Rino's recordings, count the pauses collected, find where Rino misjudged Complete or Incomplete, or prepare data to train or test a finished/unfinished model. Also use it to improve Rino from its recordings: to find out why Muse, or whichever LLM runs on OpenCode, misjudges pauses, and to fix and test that. Also use it to go through the feedback (likes, dislikes and reasons) given on sent messages.
 ---
 
 # Label Rino's recordings
@@ -112,6 +112,59 @@ Where the reason and the rules disagree, the reason wins. If it can't be underst
 - **Words are often misheard.** Judge the meaning, not the spelling.
 - Never label from `state`: a model trained on it would learn Rino's own mistakes.
 
+## Improving the LLM (Muse, or another one on OpenCode)
+
+Only when asked. The goal: **fewer finished messages held back, without more sent too early.**
+
+The LLM runs on a server, so it can't be trained here. What can change is what Rino sends it,
+its prompt, its model or its effort. The labels show where it fails, and whether a change helps.
+
+Each step below is a goal, not a command. Write the scripts for it when you need them, for the
+problem at hand, in a temporary folder outside the repository, and don't commit them. Read
+`src/writer.rs` first, as the prompt and what the LLM is given change over time.
+
+1. **Have labels to trust.** Label the new recordings as above, and leave out what is `unsure`
+   or still to check.
+2. **Set the final test aside.** Split by whole messages, and keep the later ones for step 7.
+   Don't look at their mistakes before. Messages from after the last fix are the best ones.
+3. **Tell causes from chance.** Ask the LLM about each known mistake about ten times, with
+   exactly what today's Rino would send (the log has the requests), and have it give its reason.
+   - Wrong every time, or often: there is a cause. Go on.
+   - Seldom wrong: leave it. A fix for a slip tends to break something else.
+4. **Find the cause.** Compare what was heard, what the LLM was given, and its reason.
+
+   | What you see | Cause | Where to fix it |
+   |---|---|---|
+   | It was given less, or something else, than was heard | Rino's code | where the request is made |
+   | The words themselves were misheard | speech recognition | not in the prompt |
+   | It was given all, and its reason contradicts a rule | an unclear prompt | reword that rule |
+   | It was given all, and no rule covers the case | a gap in the prompt | a short rule about the goal, or one or two examples |
+   | The words are whole, and only the voice shows that more comes | the LLM can't know | the voice classifier, below |
+
+   It is a guess until a test could have proved it wrong, and didn't.
+5. **Try several fixes** on the earlier messages, one change at a time, next to today's way, and
+   each several times. No fixed phrases or word lists in Rino's code, and no quotes of the
+   speaker in the prompt: make up examples like them.
+6. **Choose by what the speaker would notice**, not by the LLM's states alone: work out from the
+   state and the waiting times in the code when Rino would have sent, and compare that with
+   `silence_ms`. Count two things:
+   - **held back**: finished, but Rino waits for ever. It costs them a "send it now".
+   - **sent too early**: Rino sends before they went on. This is worse, as it can't be undone.
+
+   Take the smallest change that works. A difference of about one pause is chance.
+7. **Final test**, once, with the chosen fix only, on the messages set aside. If it fails there,
+   say so. Trying more fixes on them would make the test worthless.
+8. **Check that nothing else broke**: the made-up cases of `scripts/rino_eval.py`, and the
+   ignored tests in `src/writer.rs` that ask the real LLM. What was asked for, the text and the
+   place must stay right, not only the state.
+9. **Put it in** with a test that fails without it. Report the cause, the numbers before and
+   after, what got worse, and which mistakes are left. Ask before installing.
+
+Example, 2 January 2027: short questions at the end were held back every time. The reason was
+"waiting for what follows", and the LLM was given no question mark, as Rino cut off the last
+mark. Clearer rules and examples helped a little, keeping the question mark solved it. The
+prompt stayed as it was.
+
 ## Training the voice classifier
 
 Only when asked, and after labelling: `target/release/rino learn-endings`. It trains a logistic
@@ -126,6 +179,7 @@ although Muse said Complete. Compare those with what the speaker did next.
 
 ## Privacy and fair tests
 
+- Asking the LLM about a pause sends its text to OpenCode, as Rino does all day. Never send the sound.
 - Never give a model `evidence`, `state`, `fate`, `check` or feedback as input: they tell the
   answer. Only what is known at the pause may go in.
 - The silence at the end of a WAV differs between finished and unfinished ones, as Rino, not
