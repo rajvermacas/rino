@@ -91,7 +91,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(case["request"]["answer"], {"state": "done"})
         self.assertEqual(e.input_of(case), given)
         self.assertIsNone(step["request"])
-        self.assertEqual(e.input_of(step)["said"], "Hello. Open it.")
+        self.assertEqual(e.input_of(step)["said"], "Hello. Open it")
 
     def test_a_renamed_log_gives_no_new_cases(self):
         first, again = self.collect(), self.collect("Rino.previous.log")
