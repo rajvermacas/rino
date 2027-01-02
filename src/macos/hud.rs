@@ -258,10 +258,11 @@ pub fn language_changed() {
 /// button to clear it.
 pub fn muted(text: String) {
     show(View {
-        status: "Muted".into(),
+        status: if is_muted() { "Muted" } else { "Not listening" }.into(),
         cancel: if text.is_empty() { "" } else { "Clear" },
         text,
-        mute: "Unmute",
+        // While a recording plays, there is nothing to unmute.
+        mute: if is_muted() { "Unmute" } else { "Mute" },
         ..View::default()
     });
 }

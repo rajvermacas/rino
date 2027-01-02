@@ -4,7 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     chime::{self, Chime},
     config::Config,
-    feedback::now_ms,
+    feedback::{Doubt, now_ms},
     hex::Hex,
     loudness::Usual,
     macos::{
@@ -56,6 +56,8 @@ pub struct Draft {
     clips: Vec<Clip>,
     /// The number of its first pause, which its recordings go by.
     began: Option<u64>,
+    /// Where it looked unfinished so far.
+    doubts: Vec<Doubt>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +72,24 @@ impl Draft {
     /// The number that its recordings go by, if it has any pause.
     pub fn number(&self) -> Option<u64> {
         self.began
+    }
+
+    pub fn doubts(&self) -> &[Doubt] {
+        &self.doubts
+    }
+
+    /// Notes that it looked unfinished at this pause, if it did.
+    fn note_doubt(&mut self, check: Option<&Check>) {
+        let Some(check) = check else { return };
+        let unfinished = |r: &&Reading| matches!(r.state, State::Cut | State::Open);
+        if let Some(reading) = check.reading.as_ref().filter(unfinished) {
+            self.doubts.push(Doubt {
+                pause: check.pause,
+                heard: check.heard.clone(),
+                state: format!("{:?}", reading.state),
+                why: reading.why.clone().unwrap_or_default(),
+            });
+        }
     }
 
     /// Empties it because the speaker doesn't want it, and deletes its recordings.
@@ -838,6 +858,7 @@ impl<'a> Listener<'a> {
                     } else {
                         Fate::WentOn
                     };
+                    draft.note_doubt(check.as_ref());
                     end(&mut check, fate);
                     let check_of_all = check.take().filter(|_| of_all);
                     if check_of_all.as_ref().is_some_and(|c| !c.task.is_empty()) {
@@ -952,6 +973,7 @@ impl<'a> Listener<'a> {
                         is_doubtful = draft.clips.is_empty() && self.segmenter.is_brief();
                         let may_ask = draft.clips.is_empty()
                             || check.as_ref().is_some_and(Check::is_undecided);
+                        draft.note_doubt(check.as_ref());
                         end(&mut check, Fate::WentOn);
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);

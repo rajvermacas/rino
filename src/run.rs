@@ -15,7 +15,7 @@ use crate::{
         review, settings, window,
     },
     phrases::{self, Pin, Wake},
-    pin, router,
+    pin, playback, router,
     speech::Recognizer,
     state::{Event, State},
     teach,
@@ -34,10 +34,15 @@ const POLL: Duration = Duration::from_millis(30);
 /// How long Hex gets to finish transcribing after it is told to stop.
 const FINISH_WAIT: Duration = Duration::from_secs(60);
 
+/// Whether not even "unmute" is to be heard: nobody is here, or a recording plays.
+fn is_off() -> bool {
+    window::is_away() || playback::is_playing()
+}
+
 /// Waits until Rino should not listen, or should again. It doesn't while it is muted,
 /// or while nobody is at the screen: it would take any voice in the room for a message.
 async fn until_paused(paused: bool) {
-    while (hud::is_muted() || window::is_away()) != paused {
+    while (hud::is_muted() || is_off()) != paused {
         sleep(Duration::from_millis(100)).await;
     }
 }
@@ -75,7 +80,7 @@ async fn until_asked_to_unmute(
     };
     let mut has_warned = false;
     loop {
-        if hud::is_muted() && !window::is_away() {
+        if hud::is_muted() && !is_off() {
             match hear_unmute(config, hex, recognizer, vad).await {
                 Ok(true) => return,
                 Ok(false) => {}
@@ -98,7 +103,7 @@ async fn hear_unmute(
     vad: &mut Silero,
 ) -> Result<bool> {
     let mut listener = Listener::open(config, hex, Some(recognizer), vad)?;
-    while !window::is_away() {
+    while !is_off() {
         if let Some(speech) = listener.next_utterance().await?
             && speech.len() < LONGEST_UNMUTE
             && recognizer.is_unmute(&speech)?
@@ -423,6 +428,9 @@ impl App {
             return Ok(None);
         }
         let number = draft.as_ref().and_then(|(d, _)| d.number());
+        let doubts = draft
+            .as_ref()
+            .map_or(Vec::new(), |(d, _)| d.doubts().to_vec());
         let heard = match &draft {
             Some((draft, _)) => draft.text(""),
             None => message.text.clone(),
@@ -627,6 +635,7 @@ impl App {
             at: feedback::now_ms(),
             heard,
             text: text.clone(),
+            doubts,
             app: target.info.app_name.clone(),
             window: target.info.window_title.clone(),
             text_box: target.info.ax_label_or_placeholder.clone(),

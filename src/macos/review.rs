@@ -1,25 +1,32 @@
 //! The list of messages that Rino sent, where the user can say what they thought of one. It
 //! only opens from the settings.
 
-use crate::feedback::{self, Opinion, Sent};
+use crate::{
+    feedback::{self, Opinion, PROBLEMS, Sent},
+    playback, recordings,
+};
 use dispatch2::DispatchQueue;
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSCellImagePosition,
-    NSColor, NSFont, NSImage, NSLineBreakMode, NSScrollView, NSTextField, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSColor, NSFont, NSImage, NSLineBreakMode, NSPopUpButton, NSScrollView, NSTextField, NSView,
+    NSWindow, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
 use objc2_foundation::{
-    NSDate, NSDateFormatter, NSDateFormatterStyle, NSPoint, NSRange, NSRect, NSSize, NSString,
+    NSDate, NSDateFormatter, NSDateFormatterStyle, NSNotificationCenter, NSPoint, NSRange, NSRect,
+    NSSize, NSString,
 };
 use std::cell::RefCell;
 
 const WIDTH: f64 = 600.0;
-const HEIGHT: f64 = 560.0;
+const HEIGHT: f64 = 620.0;
 const PAD: f64 = 20.0;
-const ROW: f64 = 64.0;
+const ROW_GAP: f64 = 24.0;
+const LINE_GAP: f64 = 4.0;
+/// How many of the words before a pause are shown where Rino waited.
+const LAST_WORDS: usize = 6;
 /// Where the list ends and the reason begins.
 const LIST: f64 = 176.0;
 
@@ -30,10 +37,13 @@ struct Review {
     messages: Vec<Sent>,
     /// The two thumbs of each message.
     thumbs: Vec<[Retained<NSButton>; 2]>,
+    /// The button that plays each message, if it was recorded.
+    players: Vec<Option<Retained<NSButton>>>,
     /// The one that the reason is about.
     chosen: Option<(usize, bool)>,
     hint: Retained<NSTextField>,
     reason: Retained<NSTextField>,
+    problem: Retained<NSPopUpButton>,
     save: Retained<NSButton>,
     /// Buttons do not keep their target alive.
     target: Retained<Actions>,
@@ -61,12 +71,39 @@ define_class!(
             });
         }
 
+        // SAFETY: the signature is that of an action method, which only the play buttons send.
+        #[unsafe(method(play:))]
+        fn play_action(&self, sender: &NSButton) {
+            let tag = sender.tag();
+            REVIEW.with_borrow(|review| {
+                if let Some(review) = review {
+                    review.play(tag as usize);
+                }
+            });
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _: Option<&NSObject>) {
+            playback::stop();
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(problem:))]
+        fn problem_action(&self, _: Option<&NSObject>) {
+            REVIEW.with_borrow(|review| {
+                if let Some(review) = review {
+                    review.save("Saved.");
+                }
+            });
+        }
+
         // SAFETY: the signature is that of an action method.
         #[unsafe(method(save:))]
         fn save_action(&self, _: Option<&NSObject>) {
             REVIEW.with_borrow(|review| {
                 if let Some(review) = review {
-                    review.save_reason();
+                    review.save("Saved, with your reason.");
                 }
             });
         }
@@ -122,6 +159,15 @@ impl Review {
         // SAFETY: `Retained` owns the window.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str("Your messages"));
+        // SAFETY: the target implements the method and is kept in `Review`, which lasts.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                target.as_ref(),
+                sel!(windowWillClose:),
+                Some(NSWindowWillCloseNotification),
+                Some(&window),
+            );
+        }
         window.center();
 
         let list = NSScrollView::initWithFrame(
@@ -152,7 +198,19 @@ impl Review {
         };
         save.setKeyEquivalent(&NSString::from_str("\r"));
         save.setFrame(rect(WIDTH - PAD - 120.0, 14.0, 120.0, 32.0));
+        let frame = rect(PAD, 16.0, 280.0, 26.0);
+        let problem =
+            NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(main), frame, false);
+        for (title, _) in PROBLEMS {
+            problem.addItemWithTitle(&NSString::from_str(title));
+        }
+        // SAFETY: the target implements the action and is kept in `Review`.
+        unsafe {
+            problem.setTarget(Some(target.as_ref()));
+            problem.setAction(Some(sel!(problem:)));
+        }
         if let Some(content) = window.contentView() {
+            content.addSubview(&problem);
             content.addSubview(&list);
             content.addSubview(&hint);
             content.addSubview(&reason);
@@ -163,9 +221,11 @@ impl Review {
             list,
             messages: Vec::new(),
             thumbs: Vec::new(),
+            players: Vec::new(),
             chosen: None,
             hint,
             reason,
+            problem,
             save,
             target,
         }
@@ -174,51 +234,46 @@ impl Review {
     /// Puts the messages in the list, the newest at the top.
     fn fill(&mut self, main: MainThreadMarker) {
         self.messages = feedback::history();
+        playback::stop();
         self.thumbs.clear();
+        self.players.clear();
         self.chosen = None;
         self.write_reason("");
         self.reason.setEditable(false);
+        self.show_problem("", false);
         self.save.setEnabled(false);
         self.say(if self.messages.is_empty() {
             "Nothing yet. What Rino sends from now on shows up here."
         } else {
-            "Like or dislike a message if you want to. You never have to."
+            "Was Rino right about what you said? Answer only if you want to."
         });
 
-        let height = (ROW * self.messages.len() as f64).max(HEIGHT - LIST);
-        let rows = NSView::initWithFrame(NSView::alloc(main), rect(0.0, 0.0, WIDTH, height));
         let when = NSDateFormatter::new();
         when.setDateStyle(NSDateFormatterStyle::MediumStyle);
         when.setTimeStyle(NSDateFormatterStyle::ShortStyle);
         when.setDoesRelativeDateFormatting(true);
-        for (i, message) in self.messages.iter().enumerate() {
-            let bottom = height - ROW * (i + 1) as f64;
-            let room = WIDTH - PAD * 2.0 - 84.0;
-            let whole = NSString::from_str(&message.text);
-            let text = NSTextField::labelWithString(
-                &NSString::from_str(&message.text.replace('\n', " ")),
-                main,
-            );
-            text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-            text.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-            text.setToolTip(Some(&whole));
-            text.setFrame(rect(PAD, bottom + 32.0, room, 20.0));
-            rows.addSubview(&text);
-
-            let date = NSDate::dateWithTimeIntervalSince1970(message.at as f64 / 1000.0);
-            let date = when.stringFromDate(&date).to_string();
-            let place = [&message.app, &message.window, &message.text_box];
-            let place: Vec<_> = place.into_iter().filter(|p| !p.is_empty()).collect();
-            let place = place.into_iter().map(String::as_str).collect::<Vec<_>>();
-            let place = format!("{date}  ·  {}", place.join(" / "));
-            let to = NSTextField::labelWithString(&NSString::from_str(&place), main);
-            to.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-            to.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-            to.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            to.setToolTip(Some(&NSString::from_str(&place)));
-            to.setFrame(rect(PAD, bottom + 12.0, room, 16.0));
-            rows.addSubview(&to);
-
+        let room = WIDTH - PAD * 2.0 - 122.0;
+        let about = self.messages.iter().map(|message| {
+            let lines = lines(message, &when).into_iter();
+            let labels = lines.map(|(text, style)| label(main, &text, style, room));
+            labels.collect::<Vec<_>>()
+        });
+        let about: Vec<_> = about.collect();
+        let tall = |labels: &Vec<(Retained<NSTextField>, f64)>| {
+            labels.iter().map(|(_, h)| h + LINE_GAP).sum::<f64>() + ROW_GAP
+        };
+        let height = about.iter().map(tall).sum::<f64>().max(HEIGHT - LIST);
+        let rows = NSView::initWithFrame(NSView::alloc(main), rect(0.0, 0.0, WIDTH, height));
+        let mut y = height - ROW_GAP / 2.0;
+        for (i, (message, labels)) in self.messages.iter().zip(&about).enumerate() {
+            let top = y;
+            for (label, tall) in labels {
+                y -= tall;
+                label.setFrame(rect(PAD, y, room, *tall));
+                rows.addSubview(label);
+                y -= LINE_GAP;
+            }
+            y -= ROW_GAP;
             let thumbs = [true, false].map(|liked| {
                 // SAFETY: the target implements the action and is kept in `Review`.
                 let thumb = unsafe {
@@ -232,10 +287,30 @@ impl Review {
                 thumb.setBezelStyle(NSBezelStyle::AccessoryBarAction);
                 thumb.setTag((i * 2 + usize::from(!liked)) as isize);
                 let x = WIDTH - PAD - if liked { 76.0 } else { 38.0 };
-                thumb.setFrame(rect(x, bottom + 18.0, 34.0, 28.0));
+                thumb.setFrame(rect(x, top - 28.0, 34.0, 28.0));
                 rows.addSubview(&thumb);
                 thumb
             });
+            let is_recorded = message
+                .message
+                .is_some_and(|m| !recordings::of(m).is_empty());
+            self.players.push(is_recorded.then(|| {
+                // SAFETY: the target implements the action and is kept in `Review`.
+                let player = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &NSString::new(),
+                        Some(self.target.as_ref()),
+                        Some(sel!(play:)),
+                        main,
+                    )
+                };
+                player.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+                player.setTag(i as isize);
+                player.setFrame(rect(WIDTH - PAD - 114.0, top - 28.0, 34.0, 28.0));
+                show_symbol(&player, "play.fill", "Hear what you said");
+                rows.addSubview(&player);
+                player
+            }));
             show_opinion(&thumbs, feedback::opinion(message).map(|o| o.liked));
             self.thumbs.push(thumbs);
         }
@@ -243,23 +318,63 @@ impl Review {
         rows.scrollPoint(NSPoint::new(0.0, height));
     }
 
+    /// Plays what was said, or stops if it plays already.
+    fn play(&self, index: usize) {
+        let stopped = playback::stop();
+        self.show_all_stopped();
+        let Some(message) = self.messages.get(index).and_then(|m| m.message) else {
+            return;
+        };
+        if stopped == Some(message) {
+            return;
+        }
+        let ended = || {
+            DispatchQueue::main().exec_async(|| {
+                REVIEW.with_borrow(|review| {
+                    // Another one may have been started since.
+                    if let Some(review) = review.as_ref().filter(|_| !playback::is_playing()) {
+                        review.show_all_stopped();
+                    }
+                });
+            });
+        };
+        match playback::play(message, recordings::of(message), ended) {
+            Ok(()) if playback::is_playing() => {
+                if let Some(Some(player)) = self.players.get(index) {
+                    show_symbol(player, "stop.fill", "Stop");
+                }
+            }
+            Ok(()) => self.say("The recording of this message is gone."),
+            Err(e) => self.say(&format!("Couldn't play it: {e}")),
+        }
+    }
+
+    fn show_all_stopped(&self) {
+        for player in self.players.iter().flatten() {
+            show_symbol(player, "play.fill", "Hear what you said");
+        }
+    }
+
     /// Saves the opinion at once, and lets the user say why.
     fn choose(&mut self, index: usize, liked: bool) {
         let Some(message) = self.messages.get(index) else {
             return;
         };
-        // A reason for the opposite makes no sense any more.
+        // What was said about the opposite makes no sense any more.
         let old = feedback::opinion(message).filter(|o| o.liked == liked);
-        let reason = old.map_or(String::new(), |o| o.reason);
-        let opinion = Opinion { liked, reason };
+        let opinion = old.unwrap_or(Opinion {
+            liked,
+            problem: String::new(),
+            reason: String::new(),
+        });
         if let Err(e) = feedback::rate(message, &opinion) {
             self.say(&format!("Not saved: {e:#}"));
             return;
         }
         show_opinion(&self.thumbs[index], Some(liked));
         self.chosen = Some((index, liked));
-        let start: String = message.text.chars().take(40).collect();
-        let dots = if start.len() < message.text.len() {
+        let start: String = message.heard.trim().chars().take(40).collect();
+        let dots = if start.len() < message.heard.trim().len() {
             "…"
         } else {
             ""
@@ -267,24 +382,38 @@ impl Review {
         let ask = if liked {
             "what was good?"
         } else {
-            "what did you expect, and what did Rino do?"
+            "what went wrong? Choose below, or say it."
         };
         self.say(&format!("Saved. “{start}{dots}”: {ask} (optional)"));
         self.reason.setEditable(true);
+        self.show_problem(&opinion.problem, !liked);
         self.save.setEnabled(true);
         self.window.makeFirstResponder(Some(&self.reason));
         self.write_reason(&opinion.reason);
     }
 
-    fn save_reason(&self) {
+    /// Saves the reason and the problem for the chosen message.
+    fn save(&self, done: &str) {
         let Some((index, liked)) = self.chosen else {
             return;
         };
-        let reason = self.reason.stringValue().to_string();
-        match feedback::rate(&self.messages[index], &Opinion { liked, reason }) {
-            Ok(()) => self.say("Saved, with your reason."),
+        let chosen = PROBLEMS.get(self.problem.indexOfSelectedItem().max(0) as usize);
+        let opinion = Opinion {
+            liked,
+            problem: chosen.map_or("", |(_, name)| name).to_owned(),
+            reason: self.reason.stringValue().to_string(),
+        };
+        match feedback::rate(&self.messages[index], &opinion) {
+            Ok(()) => self.say(done),
             Err(e) => self.say(&format!("Not saved: {e:#}")),
         }
+    }
+
+    /// Only a message that the user disliked has a problem.
+    fn show_problem(&self, name: &str, is_disliked: bool) {
+        let index = PROBLEMS.iter().position(|(_, n)| *n == name);
+        self.problem.selectItemAtIndex(index.unwrap_or(0) as isize);
+        self.problem.setHidden(!is_disliked);
     }
 
     fn write_reason(&self, text: &str) {
@@ -301,24 +430,93 @@ impl Review {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Style {
+    Small,
+    Said,
+    Doubt,
+}
+
+/// What the list says about a message: where it went, what the LLM was given, and where Rino
+/// waited and sent it. Not what the LLM made of it, as this is about the speech.
+fn lines(message: &Sent, when: &NSDateFormatter) -> Vec<(String, Style)> {
+    let date = NSDate::dateWithTimeIntervalSince1970(message.at as f64 / 1000.0);
+    let date = when.stringFromDate(&date).to_string();
+    let place = [&message.app, &message.window, &message.text_box];
+    let place: Vec<_> = place.into_iter().filter(|p| !p.is_empty()).collect();
+    let place = place.into_iter().map(String::as_str).collect::<Vec<_>>();
+    let heard = message.heard.trim();
+    let mut lines = vec![
+        (format!("{date}  ·  {}", place.join(" / ")), Style::Small),
+        (heard.to_owned(), Style::Said),
+    ];
+    for doubt in &message.doubts {
+        let state = if doubt.state == "Open" {
+            "Maybe more"
+        } else {
+            "Incomplete"
+        };
+        let why = if doubt.why.is_empty() {
+            "no reason given"
+        } else {
+            &doubt.why
+        };
+        let text = format!("{state} after “…{}”:  {why}", last_words(&doubt.heard));
+        lines.push((text, Style::Doubt));
+    }
+    let sent = format!("Sent after “…{}”", last_words(heard));
+    lines.push((sent, Style::Small));
+    lines
+}
+
+fn last_words(text: &str) -> String {
+    let words: Vec<_> = text.split_whitespace().collect();
+    words[words.len().saturating_sub(LAST_WORDS)..].join(" ")
+}
+
+/// The text in full, and how tall it is.
+fn label(
+    main: MainThreadMarker,
+    text: &str,
+    style: Style,
+    width: f64,
+) -> (Retained<NSTextField>, f64) {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), main);
+    let (size, colour) = match style {
+        Style::Said => (13.0, NSColor::labelColor()),
+        Style::Doubt => (11.0, NSColor::systemOrangeColor()),
+        Style::Small => (11.0, NSColor::secondaryLabelColor()),
+    };
+    label.setFont(Some(&NSFont::systemFontOfSize(size)));
+    label.setTextColor(Some(&colour));
+    let height = label.sizeThatFits(NSSize::new(width, f64::MAX)).height;
+    (label, height)
+}
+
 /// Fills the thumb that was clicked.
 fn show_opinion(thumbs: &[Retained<NSButton>; 2], liked: Option<bool>) {
     for (thumb, is_like) in thumbs.iter().zip([true, false]) {
-        let name = NSString::from_str(if is_like { "Like" } else { "Dislike" });
+        let name = if is_like { "Like" } else { "Dislike" };
         let symbol = if is_like { "thumbsup" } else { "thumbsdown" };
         let fill = if liked == Some(is_like) { ".fill" } else { "" };
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(&format!("hand.{symbol}{fill}")),
-            Some(&name),
-        );
-        thumb.setToolTip(Some(&name));
-        match image {
-            Some(image) => {
-                thumb.setImage(Some(&image));
-                thumb.setImagePosition(NSCellImagePosition::ImageOnly);
-            }
-            None => thumb.setTitle(&name),
+        show_symbol(thumb, &format!("hand.{symbol}{fill}"), name);
+    }
+}
+
+/// Gives the button a picture, or its name if macOS has no such picture.
+fn show_symbol(button: &NSButton, symbol: &str, name: &str) {
+    let name = NSString::from_str(name);
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        Some(&name),
+    );
+    button.setToolTip(Some(&name));
+    match image {
+        Some(image) => {
+            button.setImage(Some(&image));
+            button.setImagePosition(NSCellImagePosition::ImageOnly);
         }
+        None => button.setTitle(&name),
     }
 }
 

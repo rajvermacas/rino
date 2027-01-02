@@ -416,7 +416,8 @@ fn save() {
         match save_key(name, settings.key.stringValue().to_string().trim()) {
             Ok(()) => {
                 settings.show_keys();
-                settings.say("Saved.", &NSColor::secondaryLabelColor());
+                settings.say("", &NSColor::secondaryLabelColor());
+                settings.window.close();
             }
             Err(e) => settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor()),
         }

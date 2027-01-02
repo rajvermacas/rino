@@ -11,6 +11,7 @@ mod mel;
 mod onnx;
 mod phrases;
 mod pin;
+mod playback;
 mod recordings;
 mod request;
 mod romanize;

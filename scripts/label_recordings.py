@@ -111,8 +111,14 @@ def label(
                     raise SystemExit(f"{pause['pause']}: meant must be one of {MEANT}")
             # It was given about the whole message, once it was sent.
             said = said_about.get(message) if after is None else None
-            if said and not said["liked"] and (decision or {}).get("feedback") != said["reason"]:
-                check = f"DISLIKED: {said['reason'] or 'no reason given'}"
+            problem = said.get("problem", "") if said and not said["liked"] else ""
+            if problem == "too_early" and not decision:
+                # Nothing but the speaker's word shows this.
+                meant, evidence, check = "more-to-come", "they said it was sent too early", ""
+            elif problem in ("text", "place"):
+                pass  # Another problem, so the label stands.
+            elif said and not said["liked"] and (decision or {}).get("feedback") != said["reason"]:
+                check = f"DISLIKED: {problem} {said['reason'] or 'no reason given'}"
             silence = pause["after_ms"] - after["seconds"] * 1000 if after else None
             rows.append({
                 "file": pause["file"],
@@ -128,6 +134,7 @@ def label(
                 "silence_ms": round(silence) if silence is not None else None,
                 "rino": verdict(meant, pause["state"]),
                 "liked": said["liked"] if said else None,
+                "problem": problem or None,
                 "reason": said["reason"] if said else None,
                 "check": check,
                 "decided": bool(decision),
@@ -176,7 +183,7 @@ def main() -> None:
     if args.review:
         for f in (f for f in feedback if not f["liked"] or f["reason"]):
             place = " / ".join(p for p in (f["app"], f["window"], f["text_box"]) if p)
-            print(f"\n{'LIKED' if f['liked'] else 'DISLIKED'}, message {f['message']}: {f['reason'] or 'no reason given'}")
+            print(f"\n{'LIKED' if f['liked'] else 'DISLIKED'}, message {f['message']}: {f.get('problem', '')} {f['reason'] or 'no reason given'}")
             print(f"  said: {f['heard'][-400:]}\n  sent: {f['sent'][-400:]}")
             print(f"  to:   {place} ({f['place_because']})")
         for i, r in enumerate(rows):

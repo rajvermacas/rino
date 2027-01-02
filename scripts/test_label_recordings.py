@@ -65,6 +65,16 @@ class Labels(unittest.TestCase):
         decided["3000"]["feedback"] = "sent too early"
         self.assertEqual(self.rows(*pauses, feedback=said, decisions=decided)[1], ("more-to-come", "false-complete", False))
 
+    def test_sent_too_early_makes_the_last_pause_unfinished(self):
+        said = [{"message": 1, "liked": False, "problem": "too_early", "reason": ""}]
+        rows = self.rows(pause(1, "sent_by_silence", "Done"), feedback=said)
+        self.assertEqual(rows, [("more-to-come", "false-complete", False)])
+
+    def test_a_wrong_place_says_nothing_about_being_finished(self):
+        said = [{"message": 1, "liked": False, "problem": "place", "reason": "wrong box"}]
+        rows = self.rows(pause(1, "sent_by_silence", "Done"), feedback=said)
+        self.assertEqual(rows, [("finished", "correct", False)])
+
     def test_like_settles_whether_it_was_sent_too_early(self):
         said = [{"message": 1, "liked": True, "reason": ""}]
         rows = self.rows(pause(1, "sent_by_silence", "Done"), pause(5000, "sent_by_silence", "Done", message=2), feedback=said)

@@ -27,8 +27,8 @@ Run from the Rino repository root.
 3. Save each decision in `~/Library/Application Support/rino/recordings-decisions.json`:
    `{"<pause>": {"meant": "finished", "because": "then only closing words"}}`.
    `meant` is `finished`, `more-to-come`, `command` or `unsure`. Keep what is already there.
-   For a disliked message, add `"feedback": "<their reason, word for word>"` and `"problem"`
-   (see below). Until then, it stays in the list to check.
+   For a disliked message that the script can't settle, add `"feedback": "<their reason, word
+   for word>"`. Until then, it stays in the list to check.
 4. Run it again until only the pauses that need the speaker are left. Mark those `unsure`
    and ask them, quoting the words and what came next. Their answer wins over every rule.
 5. Before any training, read every label in its message, not only the flagged ones.
@@ -43,19 +43,24 @@ messages with a thumb up and a thumb down, and an optional reason for either.
 `feedback.jsonl`, beside `recordings/`, has a line per click; the newest one with the same
 `sent_at` counts. (`sent.jsonl` is only that list, with no opinions.) `message` is that of the recordings, or null if there are none.
 It holds `liked`, `reason`, `heard` (what was said), `sent` (what Rino typed), and where it
-went: `app`, `window`, `text_box`, `place_because`.
+went: `app`, `window`, `text_box`, `place_because`. `doubts` are the pauses at which Rino
+waited, with its `state` and `why`.
 
 - **Liked**: unless the reason says otherwise, the last pause was finished, and the place and the text were right. It says
   nothing about the earlier pauses, so a false Incomplete before it still counts.
-- **Disliked**: read the reason, and decide which `problem` it is. Only the first changes labels:
+- **Disliked**: `problem` is what they chose from a list, or empty. Only the first two change
+  labels:
 
-| `problem` | The reason says | Do |
+| `problem` | They mean | Label |
 |---|---|---|
-| `timing` | sent too early | last pause: `more-to-come` |
-| `timing` | waited too long, or only sent once told to | the pause where they had finished: `finished` |
-| `place` | went to the wrong app, window or section | keep the label; an example for choosing the place |
-| `text` | words changed, lost or misheard | keep the label; an example for the text |
-| `other` | anything else, or no reason | keep the label by the rules; ask if it matters |
+| `too_early` | sent while they had more to say | last pause `more-to-come`; the script does it |
+| `too_late` | Rino waited though they had finished | you decide which pause in `doubts` was `finished` |
+| `text` | words changed or misheard | unchanged; an example for the text |
+| `place` | wrong app, window or section | unchanged; an example for choosing the place |
+| `other`, or empty | see `reason` | read it, and decide which of the above it is |
+
+`too_early` matters most: such a send looks correct in the recordings, so their word is the
+best proof. The next message is often the rest of it; if so, quote it as evidence.
 
 `place` and `text` are other problems than finished or unfinished: never mix them into that
 training set. Report them in a list of their own, with expected, observed and prompt.

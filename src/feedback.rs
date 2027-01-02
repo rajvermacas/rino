@@ -16,6 +16,18 @@ use std::{
 /// How many messages can be looked back at.
 const KEPT: usize = 50;
 
+/// A pause at which Rino waited, as the message looked unfinished.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Doubt {
+    /// When the pause began, in ms. Its recording goes by it.
+    pub pause: u64,
+    /// All that had been said by then.
+    pub heard: String,
+    /// `Cut` is Incomplete, `Open` is Maybe more.
+    pub state: String,
+    pub why: String,
+}
+
 /// A message that was sent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sent {
@@ -27,6 +39,9 @@ pub struct Sent {
     pub heard: String,
     /// What Rino typed.
     pub text: String,
+    /// Missing in messages from before this was kept.
+    #[serde(default)]
+    pub doubts: Vec<Doubt>,
     pub app: String,
     pub window: String,
     /// The name of the text box, if it has one.
@@ -42,9 +57,22 @@ pub struct Sent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opinion {
     pub liked: bool,
+    /// What went wrong, as one of the names in `PROBLEMS`. Empty if they didn't choose.
+    pub problem: String,
     /// Empty if they gave none.
     pub reason: String,
 }
+
+/// What can go wrong: what the user reads, and its name in the file, which
+/// `scripts/label_recordings.py` knows.
+pub const PROBLEMS: [(&str, &str); 6] = [
+    ("What went wrong?", ""),
+    ("Sent too early, I had more to say", "too_early"),
+    ("Waited, though I had finished", "too_late"),
+    ("Changed or misheard my words", "text"),
+    ("Went to the wrong place", "place"),
+    ("Something else", "other"),
+];
 
 pub fn now_ms() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -100,6 +128,7 @@ fn opinion_in(path: &Path, message: &Sent) -> Option<Opinion> {
     let newest = all.iter().rfind(|o| o["sent_at"] == message.at)?;
     Some(Opinion {
         liked: newest["liked"].as_bool()?,
+        problem: newest["problem"].as_str().unwrap_or_default().to_owned(),
         reason: newest["reason"].as_str().unwrap_or_default().to_owned(),
     })
 }
@@ -119,9 +148,11 @@ fn about(message: &Sent, opinion: &Opinion) -> Value {
         "sent_at": message.at,
         "rated_at": now_ms(),
         "liked": opinion.liked,
+        "problem": opinion.problem,
         "reason": opinion.reason.trim(),
         "heard": message.heard,
         "sent": message.text,
+        "doubts": message.doubts,
         "app": message.app,
         "window": message.window,
         "text_box": message.text_box,
@@ -183,6 +214,7 @@ mod tests {
         for (at, liked, reason) in [(1, true, ""), (2, true, "fast"), (1, false, " wrong box\n")] {
             let opinion = Opinion {
                 liked,
+                problem: String::new(),
                 reason: reason.into(),
             };
             let line = format!("{}\n", about(&message(at), &opinion));

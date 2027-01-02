@@ -27,6 +27,22 @@ fn folder() -> Result<PathBuf> {
     Ok(config::data_dir()?.join("recordings"))
 }
 
+/// The recordings of a message that are still there, in the order they were spoken.
+pub fn of(message: u64) -> Vec<PathBuf> {
+    let Some(files) = folder().ok().and_then(|f| fs::read_dir(f).ok()) else {
+        return Vec::new();
+    };
+    let is_piece = |path: &PathBuf| {
+        let name = path.file_name().and_then(|n| n.to_str());
+        name.is_some_and(|n| n.starts_with(&format!("{message}-")) && n.ends_with(".wav"))
+    };
+    let mut pieces: Vec<_> = files.filter_map(|f| Some(f.ok()?.path())).collect();
+    pieces.retain(is_piece);
+    // The times in their names have the same number of digits.
+    pieces.sort();
+    pieces
+}
+
 /// Writes it as `<message>-<pause>.wav`, with `about` beside it as JSON.
 pub fn keep(recording: &Recording, pause: u64, about: &Value) -> Result<()> {
     keep_in(&folder()?, recording, pause, about)
