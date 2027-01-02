@@ -42,7 +42,8 @@ Say "close the side chat" or "press escape", and Rino presses Esc in the window 
 If no side chat is open, Esc may stop what the assistant is doing.
 
 Say "make a note of ..." or "..., make a note of it", and Rino adds that to the end of the note
-"Rino Notes" in Apple Notes, which it makes if there is none, and shows it. Like a message, it
+"Rino Notes" in Apple Notes, which it makes if there is none. Notes stays in the background,
+and a sound of its own tells you that it worked. Like a message, it
 waits until you have finished. Rino only adds to plain text: once that note has a
 picture, a checklist or a lock, for example, it goes on in "Rino Notes 2". If Notes fails, your words stay
 in the panel and **Send** tries again. The first time, macOS asks whether Rino may control
@@ -172,3 +173,4 @@ on crates.io can't favour expected phrases, which Rino needs.
 `scripts/cohere.sh` downloads [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
 Apache 2.0, about 410 MB, which `scripts/bundle.sh` puts into Rino.app.
 `assets/silero_vad.onnx` is [Silero VAD](https://github.com/snakers4/silero-vad), MIT.
+`assets/smart_turn.onnx` is [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3), BSD-2-Clause.

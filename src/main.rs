@@ -26,6 +26,7 @@ mod sounds;
 mod speech;
 mod state;
 mod teach;
+mod turn;
 mod vad;
 mod wake;
 mod writer;

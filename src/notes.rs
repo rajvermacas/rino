@@ -11,17 +11,17 @@ const SCRIPT: &str = include_str!("notes.js");
 /// Long enough to answer macOS, which asks once whether Rino may control Notes.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Adds `text` to the end of the note, and brings the note to the front if `shows`. The
+/// Adds `text` to the end of the note, without bringing Notes to the front. The
 /// error is for the speaker.
-pub async fn add(text: &str, shows: bool) -> Result<()> {
-    add_to(TITLE, text, shows).await
+pub async fn add(text: &str) -> Result<()> {
+    add_to(TITLE, text).await
 }
 
-async fn add_to(title: &str, text: &str, shows: bool) -> Result<()> {
+async fn add_to(title: &str, text: &str) -> Result<()> {
     let mut script = Command::new("/usr/bin/osascript");
     // The text is an argument and never a part of the script.
     script.args(["-l", "JavaScript", "-e", SCRIPT, title, text]);
-    script.arg(shows.to_string()).kill_on_drop(true);
+    script.kill_on_drop(true);
     let Ok(output) = timeout(PATIENCE, script.output()).await else {
         tracing::warn!("Notes took too long");
         bail!("Notes didn't answer. Look whether it has the note, then press Send to try again.");
@@ -106,7 +106,7 @@ mod tests {
     #[ignore = "writes a note called “Rino test 7f3a”, which you have to delete"]
     async fn adds_to_a_note() {
         for text in ["-l \"First\" & <b>", "दूसरा"] {
-            add_to("Rino test 7f3a", text, false).await.unwrap();
+            add_to("Rino test 7f3a", text).await.unwrap();
         }
     }
 }

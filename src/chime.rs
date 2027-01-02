@@ -25,6 +25,7 @@ pub const SOUNDS: [&str; 14] = [
 pub enum Chime {
     Start,
     Sent,
+    Noted,
     Canceled,
     /// Muted or unmuted.
     Muted,
@@ -36,6 +37,7 @@ impl Chime {
         match self {
             Self::Start => "Tink",
             Self::Sent => "Glass",
+            Self::Noted => "Ping",
             Self::Canceled | Self::Muted => "Basso",
         }
     }
@@ -65,7 +67,13 @@ mod tests {
             let file = format!("/System/Library/Sounds/{sound}.aiff");
             assert!(Path::new(&file).exists(), "{file}");
         }
-        for chime in [Chime::Start, Chime::Sent, Chime::Canceled, Chime::Muted] {
+        for chime in [
+            Chime::Start,
+            Chime::Sent,
+            Chime::Noted,
+            Chime::Canceled,
+            Chime::Muted,
+        ] {
             assert!(SOUNDS.contains(&chime.usual()));
         }
     }

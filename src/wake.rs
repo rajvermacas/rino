@@ -20,6 +20,7 @@ use crate::{
     router::Chooser,
     run, setup, sound,
     speech::{Language, Recognizer},
+    turn,
     vad::{FRAME, Segmenter, Silero, Utterance},
     writer::{self, Kind, Reading, State, Step},
 };
@@ -52,6 +53,8 @@ pub struct Draft {
     began: Option<u64>,
     /// Its pauses so far.
     pauses: Vec<Pause>,
+    /// The last seconds of what was said.
+    voice: Vec<f32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -93,6 +96,13 @@ impl Draft {
         if let Some(message) = std::mem::take(self).began {
             recordings::forget(message);
         }
+    }
+
+    /// Only as much as Smart Turn listens to.
+    fn keep_voice(&mut self, audio: &[f32]) {
+        self.voice.extend(audio);
+        let extra = self.voice.len().saturating_sub(turn::SAMPLES);
+        self.voice.drain(..extra);
     }
 
     /// Someone may talk all day without the stop phrase, so only the newest
@@ -690,13 +700,14 @@ impl<'a> Listener<'a> {
                         continue;
                     }
                 }
-                let (text, voice) = recognizer.hear(&audio)?;
+                let (text, voice) = recognizer.hear(&audio, &draft.voice)?;
                 tracing::info!("level {}", compared(level, usual));
                 tracing::info!("heard {:?} {text:?}", settings::language());
                 if text.is_empty() {
                     show(waiting.clone(), false, draft.text(""));
                     continue;
                 }
+                draft.keep_voice(&audio);
                 let clip = |text| Clip {
                     samples: audio.len(),
                     level: Some(level),
@@ -1005,9 +1016,12 @@ impl<'a> Listener<'a> {
                         return Ok(Outcome::Told("Nothing to note", "Say what to note in the same message. For example: “Make a note that the tests are slow.”".into()));
                     }
                     busy("Noting…", &note);
-                    // Another step may need the window that is in front now.
-                    Ok(match notes::add(&note, !is_step).await {
-                        Ok(()) => Outcome::Told("Noted", note),
+                    Ok(match notes::add(&note).await {
+                        Ok(()) => {
+                            // Notes stays in the background, so this tells that it worked.
+                            chime::play(Chime::Noted);
+                            Outcome::Told("Noted", note)
+                        }
                         Err(e) => Outcome::NotNoted(e.to_string()),
                     })
                 }

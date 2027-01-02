@@ -72,16 +72,8 @@ function add(notes, title, text) {
     throw new Error("There is no note to write to.");
 }
 
-function run([title, text, shows]) {
+function run([title, text]) {
     const notes = Application("Notes");
     const note = add(notes, title, text);
-    if (shows === "true") {
-        try {
-            note.show();
-            notes.activate();
-        } catch (e) {
-            // The text is in the note, so this is no reason to add it again.
-        }
-    }
     return note.name();
 }

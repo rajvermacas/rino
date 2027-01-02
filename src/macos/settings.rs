@@ -33,7 +33,7 @@ use std::{
 };
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 714.0;
+const HEIGHT: f64 = 748.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -62,8 +62,9 @@ const EFFORTS: [(&str, &str); 5] = [
 ];
 
 /// The sounds that can be chosen: when they play, and where macOS keeps the choice.
-const CHIMES: [(Chime, &str, &str); 3] = [
+const CHIMES: [(Chime, &str, &str); 4] = [
     (Chime::Sent, "Message sent", "SentSound"),
+    (Chime::Noted, "Note taken", "NoteSound"),
     (Chime::Muted, "Muted or unmuted", "MuteSound"),
     (Chime::Canceled, "Cleared or not sent", "ClearSound"),
 ];
@@ -90,7 +91,7 @@ struct Form {
     model: String,
     effort: String,
     /// As in `CHIMES`.
-    sounds: [String; 3],
+    sounds: [String; 4],
     keeps: bool,
 }
 
@@ -104,7 +105,7 @@ struct Settings {
     model: Retained<NSPopUpButton>,
     effort: Retained<NSPopUpButton>,
     /// As in `CHIMES`.
-    sounds: [Retained<NSPopUpButton>; 3],
+    sounds: [Retained<NSPopUpButton>; 4],
     keep: Retained<NSButton>,
     /// Only enabled if there is something to save.
     save: Retained<NSButton>,
@@ -556,8 +557,8 @@ impl Settings {
         let inner = WIDTH - PAD * 2.0;
         let key = key_field(main, 78.0);
         let labels = [
-            heading(main, "Rino’s sounds", 676.0),
-            small_print(main, "Choose one, or press ▶, to hear it.", 648.0),
+            heading(main, "Rino’s sounds", 710.0),
+            small_print(main, "Choose one, or press ▶, to hear it.", 682.0),
             heading(main, "Your messages", 504.0),
             small_print(
                 main,
@@ -593,7 +594,7 @@ impl Settings {
         let language = choice_menu(main, &target, 255.0, &LANGUAGES);
         let names = SOUNDS.into_iter().chain([NO_SOUND]);
         let names: Vec<_> = names.map(|name| (name, ())).collect();
-        let sounds = [612.0, 578.0, 544.0].map(|y| {
+        let sounds = [646.0, 612.0, 578.0, 544.0].map(|y| {
             let menu = choice_menu(main, &target, y, &names);
             // SAFETY: the target implements the action and is kept in `Settings`.
             unsafe { menu.setAction(Some(sel!(hear:))) };
@@ -756,7 +757,7 @@ impl Settings {
             language: title(&self.language),
             model: title(&self.model),
             effort: title(&self.effort),
-            sounds: [0, 1, 2].map(|i| title(&self.sounds[i])),
+            sounds: [0, 1, 2, 3].map(|i| title(&self.sounds[i])),
             keeps: self.keep.state() == NSControlStateValueOn,
         }
     }

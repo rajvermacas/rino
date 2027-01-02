@@ -6,10 +6,11 @@ use crate::{
     audio::RATE,
     cohere::OnDemand,
     config::Config,
-    finish::Finish,
+    finish::{self, Finish},
     macos::settings,
     phrases, romanize,
     sounds::{Example, Print, Sounds, Told},
+    turn::Turn,
 };
 use anyhow::{Result, anyhow};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -88,7 +89,7 @@ pub struct Recognizer {
     /// The speaker's sounds that are no words.
     sounds: Mutex<Sounds>,
     /// How they sound when they have finished, if Rino has learned that.
-    finish: Option<Finish>,
+    finish: Option<(Finish, Turn)>,
     /// The phrases that TinyASR favours when audio is unclear.
     expected: Vec<String>,
 }
@@ -108,7 +109,10 @@ impl Recognizer {
             tiny: Mutex::new(Tiny::new(settings::language())?),
             cohere: OnDemand::default(),
             sounds: Mutex::new(Sounds::load()),
-            finish: Finish::load(),
+            finish: match Finish::load() {
+                Some(finish) => Some((finish, Turn::new()?)),
+                None => None,
+            },
             expected,
         })
     }
@@ -166,12 +170,13 @@ impl Recognizer {
     /// The models often find nothing in a single word. Then they get another try, with
     /// silence around it, and louder too, because a quiet word is easily missed.
     pub fn transcribe(&self, samples: &[f32]) -> Result<String> {
-        Ok(self.hear(samples)?.0)
+        Ok(self.hear(samples, &[])?.0)
     }
 
-    /// The words, and how finished the speaker sounds if Rino can tell.
-    pub fn hear(&self, samples: &[f32]) -> Result<(String, Option<Voice>)> {
-        let (text, voice) = self.write(samples)?;
+    /// The words, and how finished the speaker sounds if Rino can tell. `before` is what they
+    /// said earlier in the same message.
+    pub fn hear(&self, samples: &[f32], before: &[f32]) -> Result<(String, Option<Voice>)> {
+        let (text, voice) = self.write(samples, before)?;
         if !text.is_empty() || samples.len() >= SHORT {
             return Ok((text, voice));
         }
@@ -179,22 +184,22 @@ impl Recognizer {
         let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
         let gain = (0.3 / peak.max(0.001)).max(1.0);
         let louder: Vec<f32> = samples.iter().map(|s| s * gain).collect();
-        self.write(&[&silence, &louder[..], &silence].concat())
+        self.write(&[&silence, &louder[..], &silence].concat(), before)
     }
 
-    fn write(&self, samples: &[f32]) -> Result<(String, Option<Voice>)> {
+    fn write(&self, samples: &[f32], before: &[f32]) -> Result<(String, Option<Voice>)> {
         let tiny = self.tiny()?;
         if tiny.language == Language::Hindi {
             return Ok((tiny.write(samples, &self.expected)?, None));
         }
         let (text, ending) = self.cohere.transcribe(samples)?;
-        let voice = self.finish.as_ref().and_then(|finish| {
-            let score = finish.score(&ending)?;
-            let is_unfinished = finish.sounds_unfinished(score);
-            Some(Voice {
-                score,
-                is_unfinished,
-            })
+        let Some((finish, turn)) = &self.finish else {
+            return Ok((text, None));
+        };
+        let turn = turn.score(&finish::until_the_end(before, samples))?;
+        let voice = finish.score(&ending, turn).map(|score| Voice {
+            score,
+            is_unfinished: finish.sounds_unfinished(score),
         });
         Ok((text, voice))
     }

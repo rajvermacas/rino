@@ -1,14 +1,20 @@
-//! Tells from how a piece of speech ends whether the speaker sounds finished. A logistic
-//! regression on what Cohere's encoder makes of the last second of their voice, learned from
-//! their own labelled recordings. Without those, there is none.
+//! Tells from how a piece of speech ends whether the speaker sounds finished. Two opinions
+//! count the same: that of a logistic regression on what Cohere's encoder makes of the last
+//! second of their voice, learned from their own labelled recordings, and that of Smart Turn,
+//! which knows many voices and hears all of the message. Without the recordings, there is none.
 
-use crate::{audio::RATE, cohere::OnDemand, config, recordings};
+use crate::{
+    audio::RATE,
+    cohere::OnDemand,
+    config, recordings,
+    turn::{self, Turn},
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
 /// The numbers mean something else in another model.
-const MODEL: &str = "cohere-transcribe-2.0-nano-q4f16";
+const MODEL: &str = "cohere-transcribe-2.0-nano-q4f16 and smart-turn-v3.2-cpu";
 /// How many of the encoder's moments, 80 ms each, are looked at.
 const MOMENTS: usize = 12;
 /// How much it may learn from each example. Little, as there are far more numbers than
@@ -23,21 +29,36 @@ const MISTAKEN: f32 = 0.05;
 /// How often it must rank a finished piece above an unfinished one. 0.5 is guessing.
 const GOOD: f32 = 0.65;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Finish {
     model: String,
+    regression: Regression,
+    /// What the regression and Smart Turn usually say, so that both count the same.
+    usual: [Usual; 2],
+    /// Below this, the speaker sounds like they have more to say.
+    limit: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Regression {
     mean: Vec<f32>,
     spread: Vec<f32>,
     weights: Vec<f32>,
     bias: f32,
-    /// Below this, the speaker sounds like they have more to say.
-    limit: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Usual {
+    mean: f32,
+    spread: f32,
 }
 
 struct Example {
     message: u64,
     is_finished: bool,
     ending: Vec<f32>,
+    /// What Smart Turn says, as odds.
+    turn: f32,
 }
 
 /// The mean of the encoder's numbers over the last second of the voice, without the silence
@@ -57,6 +78,15 @@ pub fn ending(values: &[f32], size: usize, audio: &[f32]) -> Vec<f32> {
         }
     }
     mean
+}
+
+/// What Smart Turn is given: the last of what was said before, and `audio` without most of the
+/// silence after it, which would tell nothing about the voice.
+pub fn until_the_end(before: &[f32], audio: &[f32]) -> Vec<f32> {
+    let end = (voice_end(audio) + RATE / 5).min(audio.len());
+    let room = turn::SAMPLES.saturating_sub(end);
+    let before = &before[before.len().saturating_sub(room)..];
+    [before, &audio[..end]].concat()
 }
 
 /// The sample at which the voice ends: where it is last well above the silence after it.
@@ -90,7 +120,7 @@ fn share(values: &[f32], share: f32) -> f32 {
 }
 
 fn path() -> Result<PathBuf> {
-    Ok(config::data_dir()?.join("voice-ending.json"))
+    Ok(config::data_dir()?.join("voice-finish.json"))
 }
 
 impl Finish {
@@ -98,8 +128,14 @@ impl Finish {
     pub fn load() -> Option<Self> {
         let file = fs::read(path().ok()?).ok()?;
         let saved: Self = serde_json::from_slice(&file).ok()?;
-        let size = saved.weights.len();
-        let fits = saved.model == MODEL && saved.mean.len() == size && saved.spread.len() == size;
+        let Regression {
+            mean,
+            spread,
+            weights,
+            ..
+        } = &saved.regression;
+        let size = weights.len();
+        let fits = saved.model == MODEL && mean.len() == size && spread.len() == size;
         fits.then_some(saved)
     }
 
@@ -117,8 +153,50 @@ impl Finish {
         Ok(fs::rename(new, path)?)
     }
 
-    /// How finished it sounds, from 0 to 1. `None` if nothing was heard.
-    pub fn score(&self, ending: &[f32]) -> Option<f32> {
+    /// How finished it sounds, from 0 to 1. `turn` is Smart Turn's score. `None` if nothing
+    /// was heard.
+    pub fn score(&self, ending: &[f32], turn: f32) -> Option<f32> {
+        let regression = self.regression.odds(ending)?;
+        Some(together(&self.usual, [regression, odds(turn)]))
+    }
+
+    pub fn sounds_unfinished(&self, score: f32) -> bool {
+        score < self.limit
+    }
+}
+
+/// Both opinions as one score from 0 to 1.
+fn together(usual: &[Usual; 2], opinions: [f32; 2]) -> f32 {
+    let compared = usual.iter().zip(opinions);
+    part(compared.map(|(u, o)| (o - u.mean) / u.spread).sum())
+}
+
+/// The share from 0 to 1 that these odds stand for.
+fn part(odds: f32) -> f32 {
+    1.0 / (1.0 + (-odds).exp())
+}
+
+/// The opposite of `part`. It can't be endless.
+fn odds(part: f32) -> f32 {
+    let part = part.clamp(1e-4, 1.0 - 1e-4);
+    (part / (1.0 - part)).ln()
+}
+
+impl Usual {
+    fn of(values: &[f32]) -> Self {
+        let count = values.len().max(1) as f32;
+        let mean = values.iter().sum::<f32>() / count;
+        let spread = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / count;
+        Self {
+            mean,
+            spread: spread.sqrt() + 1e-6,
+        }
+    }
+}
+
+impl Regression {
+    /// Above 0 if it sounds finished. `None` if nothing was heard.
+    fn odds(&self, ending: &[f32]) -> Option<f32> {
         if ending.is_empty() || ending.len() != self.weights.len() {
             return None;
         }
@@ -127,11 +205,7 @@ impl Finish {
             .zip(&self.weights)
             .map(|(((value, mean), spread), weight)| (value - mean) / spread * weight)
             .sum();
-        Some(1.0 / (1.0 + (-sum - self.bias).exp()))
-    }
-
-    pub fn sounds_unfinished(&self, score: f32) -> bool {
-        score < self.limit
+        Some(sum + self.bias)
     }
 
     /// Both kinds count the same, however many examples there are of each.
@@ -164,12 +238,10 @@ impl Finish {
             *s = s.sqrt() + 1e-6;
         }
         let mut this = Self {
-            model: MODEL.into(),
             weights: vec![0.0; size],
             mean,
             spread,
             bias: 0.0,
-            limit: 0.0,
         };
         let trust = TRUST * count;
         // The steepest the curve can be, as each example has `size` numbers of about 1.
@@ -178,7 +250,7 @@ impl Finish {
             let mut slope = this.weights.clone();
             let mut tilt = 0.0;
             for e in examples {
-                let score = this.score(&e.ending).unwrap_or(0.5);
+                let score = this.odds(&e.ending).map_or(0.5, part);
                 let wanted = if e.is_finished { 1.0 } else { 0.0 };
                 let miss = share(e) * (score - wanted);
                 tilt += miss;
@@ -197,19 +269,19 @@ impl Finish {
     }
 }
 
-/// How each example is scored by a model that knows no pause of the same message.
-fn scores_when_new(examples: &[Example]) -> Vec<f32> {
+/// The odds for each example by a model that knows no pause of the same message.
+fn odds_when_new(examples: &[Example]) -> Vec<f32> {
     let mut messages: Vec<u64> = examples.iter().map(|e| e.message).collect();
     messages.sort_unstable();
     messages.dedup();
     let fold = |e: &Example| messages.partition_point(|m| *m < e.message) % FOLDS;
-    let mut scores = vec![0.5; examples.len()];
+    let mut scores = vec![0.0; examples.len()];
     for now in 0..FOLDS {
         let known: Vec<_> = examples.iter().filter(|e| fold(e) != now).collect();
-        let model = Finish::learn(&known);
+        let model = Regression::learn(&known);
         for (score, e) in scores.iter_mut().zip(examples) {
             if fold(e) == now {
-                *score = model.score(&e.ending).unwrap_or(0.5);
+                *score = model.odds(&e.ending).unwrap_or(0.0);
             }
         }
     }
@@ -242,10 +314,26 @@ fn ranking(finished: &[f32], more: &[f32]) -> f32 {
 struct Label {
     file: String,
     message: u64,
+    pause: u64,
     meant: String,
     /// What a person should look at first, if anything.
     check: String,
     language: String,
+}
+
+/// What was said in the message before this pause's piece.
+fn before(label: &Label) -> Vec<f32> {
+    let pieces = recordings::of(label.message);
+    let names = pieces.iter().filter_map(|p| p.file_stem()?.to_str());
+    let is_before = |name: &&str| {
+        let pause = name.split('-').nth(1).and_then(|p| p.parse().ok());
+        pause.is_some_and(|pause: u64| pause < label.pause)
+    };
+    let earlier = names.filter(is_before);
+    earlier
+        .filter_map(|name| recordings::read(name).ok())
+        .flatten()
+        .collect()
 }
 
 /// Learns from the labels that `scripts/label_recordings.py` wrote, and says how well it
@@ -256,6 +344,7 @@ pub fn learn_from_recordings() -> Result<String> {
         .with_context(|| format!("reading {}; label the recordings first", labels.display()))?;
     let labels: Vec<Label> = serde_json::from_slice(&labels)?;
     let cohere = OnDemand::default();
+    let smart_turn = Turn::new()?;
     let mut examples = Vec::new();
     for label in labels {
         let is_finished = match label.meant.as_str() {
@@ -276,6 +365,7 @@ pub fn learn_from_recordings() -> Result<String> {
                 message: label.message,
                 is_finished,
                 ending,
+                turn: odds(smart_turn.score(&until_the_end(&before(&label), &audio))?),
             });
         }
     }
@@ -285,17 +375,28 @@ pub fn learn_from_recordings() -> Result<String> {
         finished >= ENOUGH && more >= ENOUGH,
         "only {finished} finished and {more} unfinished pauses; {ENOUGH} of each are needed"
     );
-    let (finished, more) = by_kind(&examples, &scores_when_new(&examples));
+    let regression = odds_when_new(&examples);
+    let turn: Vec<f32> = examples.iter().map(|e| e.turn).collect();
+    let usual = [Usual::of(&regression), Usual::of(&turn)];
+    let both = regression.iter().zip(&turn);
+    let scores: Vec<f32> = both.map(|(r, t)| together(&usual, [*r, *t])).collect();
+    let alone = |scores: &[f32]| {
+        let (finished, more) = by_kind(&examples, scores);
+        ranking(&finished, &more) * 100.0
+    };
+    let (finished, more) = by_kind(&examples, &scores);
     let good = ranking(&finished, &more);
     let limit = share(&finished, MISTAKEN);
     let below = |scores: &[f32]| scores.iter().filter(|s| **s < limit).count();
     let report = format!(
         "{} finished and {} unfinished pauses, each judged without knowing its message\n\
-         ranked right: {:.0}% (guessing: 50%)\n\
+         ranked right: {:.0}% (guessing: 50%; the classifier alone {:.0}%, Smart Turn alone {:.0}%)\n\
          sounds unfinished below {limit:.2}: {} of {} unfinished, and wrongly {} of {} finished",
         finished.len(),
         more.len(),
         good * 100.0,
+        alone(&regression),
+        alone(&turn),
         below(&more),
         more.len(),
         below(&finished),
@@ -305,9 +406,13 @@ pub fn learn_from_recordings() -> Result<String> {
         good >= GOOD,
         "{report}\nNot good enough, so nothing was changed"
     );
-    let mut model = Finish::learn(&examples.iter().collect::<Vec<_>>());
-    model.limit = limit;
-    model.save()?;
+    Finish {
+        model: MODEL.into(),
+        regression: Regression::learn(&examples.iter().collect::<Vec<_>>()),
+        usual,
+        limit,
+    }
+    .save()?;
     Ok(format!("{report}\nSaved. Rino uses it after a restart."))
 }
 
@@ -332,13 +437,14 @@ mod tests {
                 message: i / 2,
                 is_finished,
                 ending,
+                turn: 0.0,
             }
         };
         (0..150).map(example).collect()
     }
 
     fn ranking_of(examples: &[Example]) -> f32 {
-        let (finished, more) = by_kind(examples, &scores_when_new(examples));
+        let (finished, more) = by_kind(examples, &odds_when_new(examples));
         ranking(&finished, &more)
     }
 
@@ -358,5 +464,28 @@ mod tests {
         let values: Vec<f32> = (0..30).map(|i| i as f32).collect();
         let mean = ending(&values, 1, &audio);
         assert!((mean[0] - 13.5).abs() < 0.01, "{mean:?}");
+    }
+
+    #[test]
+    fn both_opinions_count_the_same() {
+        let usual = || Usual {
+            mean: 1.0,
+            spread: 2.0,
+        };
+        let usual = [usual(), usual()];
+        assert_eq!(together(&usual, [3.0, -1.0]), 0.5);
+        assert!(together(&usual, [3.0, 1.0]) > 0.7);
+        assert!((odds(part(1.5)) - 1.5).abs() < 0.01);
+        assert!(odds(0.0).is_finite() && odds(1.0).is_finite());
+    }
+
+    #[test]
+    fn smart_turn_hears_the_last_of_the_message() {
+        let tone = |seconds| (0..RATE * seconds).map(|i| (i as f32 * 0.3).sin() * 0.3);
+        let audio: Vec<f32> = tone(2).chain(vec![0.0; RATE]).collect();
+        let heard = until_the_end(&vec![0.7; RATE * 20], &audio);
+        assert_eq!(heard.len(), turn::SAMPLES);
+        assert_eq!(heard[0], 0.7);
+        assert!(until_the_end(&[], &audio).len().abs_diff(RATE * 11 / 5) <= RATE / 50);
     }
 }

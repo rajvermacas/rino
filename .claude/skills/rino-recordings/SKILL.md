@@ -116,8 +116,9 @@ Where the reason and the rules disagree, the reason wins. If it can't be underst
 
 Only when asked, and after labelling: `target/release/rino learn-endings`. It trains a logistic
 regression on the last second of the voice in every `finished` and `more-to-come` pause without
-a `check`, tests it on messages it hasn't seen, and prints the result. It saves
-`voice-ending.json` beside the recordings only if it is good enough. Restart Rino to use it. To
+a `check`, joins it with Smart Turn (`assets/smart_turn.onnx`, not trained on them), which hears
+the last 8 seconds of the whole message, tests both on messages it hasn't seen, and prints the result. It saves
+`voice-finish.json` beside the recordings only if it is good enough. Restart Rino to use it. To
 go back to Muse alone, delete that file and restart.
 
 Each new recording has its score in `voice`, and `waits_for_voice` if it made Rino wait 5 s
