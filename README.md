@@ -18,7 +18,7 @@ A small pill stays at the bottom right, over every app; drag it anywhere. Its **
 Rino off until you press **Unmute** or say "unmute": until then it listens for that word alone, on your Mac, and keeps
 nothing else. Control-Option-M does the same from any app. Text not yet sent
 stays, and **Clear** deletes it, also while muted. You hear the same low sound for muting, unmuting, clearing and
-canceling; the bright one means that your message was sent.
+canceling; the bright one means that your message was sent. Choose other sounds, or none, in the settings.
 
 Settings, **Show messages…**, lists your last 50 messages: what you said, where Rino waited
 and why, and where it sent it. ▶ plays your voice if **Keep my recordings** was on. If

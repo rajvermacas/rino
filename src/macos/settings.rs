@@ -1,7 +1,11 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
 use super::{hud, inject, review};
-use crate::{setup, speech::Language};
+use crate::{
+    chime::{Chime, SOUNDS},
+    setup,
+    speech::Language,
+};
 use anyhow::anyhow;
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -13,7 +17,7 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationWillTerminateNotification, NSBackingStoreType, NSButton, NSColor,
     NSControlStateValueOff, NSControlStateValueOn, NSControlTextDidChangeNotification, NSFont,
-    NSImage, NSMenu, NSMenuItem, NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField,
+    NSImage, NSMenu, NSMenuItem, NSPopUpButton, NSSound, NSStatusBar, NSStatusItem, NSTextField,
     NSVariableStatusItemLength, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -29,7 +33,7 @@ use std::{
 };
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 542.0;
+const HEIGHT: f64 = 714.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -57,6 +61,14 @@ const EFFORTS: [(&str, &str); 5] = [
     ("High", "high"),
 ];
 
+/// The sounds that can be chosen: when they play, and where macOS keeps the choice.
+const CHIMES: [(Chime, &str, &str); 3] = [
+    (Chime::Sent, "Message sent", "SentSound"),
+    (Chime::Muted, "Muted or unmuted", "MuteSound"),
+    (Chime::Canceled, "Cleared or not sent", "ClearSound"),
+];
+const NO_SOUND: &str = "None";
+
 /// The name of the API key, once the config is known.
 static KEY_NAME: OnceLock<String> = OnceLock::new();
 
@@ -77,6 +89,8 @@ struct Form {
     language: String,
     model: String,
     effort: String,
+    /// As in `CHIMES`.
+    sounds: [String; 3],
     keeps: bool,
 }
 
@@ -89,6 +103,8 @@ struct Settings {
     language: Retained<NSPopUpButton>,
     model: Retained<NSPopUpButton>,
     effort: Retained<NSPopUpButton>,
+    /// As in `CHIMES`.
+    sounds: [Retained<NSPopUpButton>; 3],
     keep: Retained<NSButton>,
     /// Only enabled if there is something to save.
     save: Retained<NSButton>,
@@ -138,6 +154,23 @@ define_class!(
         #[unsafe(method(review:))]
         fn review_action(&self, _: Option<&NSObject>) {
             review::open(self.mtm());
+        }
+
+        // SAFETY: the signature is that of an action method, which only the menus of sounds
+        // send.
+        #[unsafe(method(hear:))]
+        fn hear_action(&self, sender: &NSPopUpButton) {
+            let name = sender.titleOfSelectedItem();
+            if let Some(sound) = name.and_then(|name| NSSound::soundNamed(&name)) {
+                // From the start, if it still plays.
+                sound.stop();
+                sound.play();
+            }
+            SETTINGS.with_borrow(|settings| {
+                if let Some(settings) = settings {
+                    settings.offer_to_save();
+                }
+            });
         }
 
         // SAFETY: the signature is that of an action method, and of a notification's.
@@ -280,6 +313,26 @@ pub fn effort() -> &'static str {
     chosen(EFFORT, &EFFORTS)
 }
 
+/// The sound to play then, from any thread. `None` if the speaker wants none.
+pub fn sound(chime: Chime) -> Option<&'static str> {
+    let setting = CHIMES.iter().find(|(c, ..)| *c == chime);
+    let saved = setting.and_then(|(.., setting)| saved_name(setting));
+    sound_named(chime, saved.as_deref())
+}
+
+fn sound_named(chime: Chime, saved: Option<&str>) -> Option<&'static str> {
+    if saved == Some(NO_SOUND) {
+        return None;
+    }
+    let chosen = SOUNDS.into_iter().find(|s| Some(*s) == saved);
+    Some(chosen.unwrap_or(chime.usual()))
+}
+
+fn saved_name(setting: &str) -> Option<String> {
+    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(setting));
+    saved.map(|s| s.to_string())
+}
+
 /// The saved choice, or else the first.
 fn chosen<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> T {
     saved_choice(setting, choices).1
@@ -290,8 +343,7 @@ fn chosen_name<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> &'stati
 }
 
 fn saved_choice<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> (&'static str, T) {
-    let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(setting));
-    let saved = saved.map(|s| s.to_string()).unwrap_or_default();
+    let saved = saved_name(setting).unwrap_or_default();
     let choice = choices.iter().find(|(name, _)| *name == saved);
     *choice.unwrap_or(&choices[0])
 }
@@ -427,6 +479,11 @@ fn save() {
                 save_name(setting, &NSString::from_str(new));
             }
         }
+        for (((.., setting), new), old) in CHIMES.iter().zip(&new.sounds).zip(&old.sounds) {
+            if new != old {
+                save_name(setting, &NSString::from_str(new));
+            }
+        }
         if new.language != old.language {
             hud::language_changed();
         }
@@ -483,6 +540,8 @@ impl Settings {
         let inner = WIDTH - PAD * 2.0;
         let key = key_field(main, 78.0);
         let labels = [
+            heading(main, "Rino’s sounds", 676.0),
+            small_print(main, "Choose one to hear it.", 648.0),
             heading(main, "Your messages", 504.0),
             small_print(
                 main,
@@ -516,6 +575,14 @@ impl Settings {
             ),
         ];
         let language = choice_menu(main, &target, 255.0, &LANGUAGES);
+        let names = SOUNDS.into_iter().chain([NO_SOUND]);
+        let names: Vec<_> = names.map(|name| (name, ())).collect();
+        let sounds = [612.0, 578.0, 544.0].map(|y| {
+            let menu = choice_menu(main, &target, y, &names);
+            // SAFETY: the target implements the action and is kept in `Settings`.
+            unsafe { menu.setAction(Some(sel!(hear:))) };
+            menu
+        });
         let model = choice_menu(main, &target, 173.0, &MODELS);
         let effort = choice_menu(main, &target, 137.0, &EFFORTS);
         // SAFETY: the target implements the action and lives as long as the app.
@@ -580,6 +647,11 @@ impl Settings {
             for label in &labels {
                 content.addSubview(label);
             }
+            for ((_, when, _), menu) in CHIMES.iter().zip(&sounds) {
+                let y = menu.frame().origin.y + 5.0;
+                content.addSubview(&small_print(main, when, y));
+                content.addSubview(menu);
+            }
             content.addSubview(&messages);
             content.addSubview(&keep);
             content.addSubview(&teach);
@@ -598,6 +670,7 @@ impl Settings {
             language,
             model,
             effort,
+            sounds,
             keep,
             save: button,
             saved: RefCell::default(),
@@ -616,6 +689,10 @@ impl Settings {
             (&self.model, chosen_name(MODEL, &MODELS)),
             (&self.effort, chosen_name(EFFORT, &EFFORTS)),
         ] {
+            menu.selectItemWithTitle(&NSString::from_str(name));
+        }
+        for ((chime, ..), menu) in CHIMES.iter().zip(&self.sounds) {
+            let name = sound(*chime).unwrap_or(NO_SOUND);
             menu.selectItemWithTitle(&NSString::from_str(name));
         }
         self.keep.setState(if keeps_recordings() {
@@ -641,6 +718,7 @@ impl Settings {
             language: title(&self.language),
             model: title(&self.model),
             effort: title(&self.effort),
+            sounds: [0, 1, 2].map(|i| title(&self.sounds[i])),
             keeps: self.keep.state() == NSControlStateValueOn,
         }
     }
@@ -672,6 +750,14 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sound_can_be_changed_or_turned_off() {
+        assert_eq!(sound_named(Chime::Sent, None), Some("Glass"));
+        assert_eq!(sound_named(Chime::Sent, Some("Ping")), Some("Ping"));
+        assert_eq!(sound_named(Chime::Muted, Some("gone")), Some("Basso"));
+        assert_eq!(sound_named(Chime::Muted, Some(NO_SOUND)), None);
+    }
 
     #[test]
     fn voice_levels_survive_a_restart() {
