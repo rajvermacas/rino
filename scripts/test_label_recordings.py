@@ -56,6 +56,10 @@ class Labels(unittest.TestCase):
         rows = self.rows(pause(1, "sent_by_silence", "Done"), pause(5000, "sent_by_silence", "Done", message=2))
         self.assertEqual([r[2] for r in rows], [True, False])
 
+    def test_an_early_send_is_asked_about_even_with_another_question(self):
+        messages = {1: [pause(1, "sent_by_voice", "Send")], 2: [pause(5000, "sent_by_silence", "Done", message=2)]}
+        self.assertIn("too early", label(messages, {})[0]["check"])
+
     def test_dislike_is_checked_until_a_decision_takes_it_in(self):
         said = [{"message": 1, "liked": False, "reason": "sent too early"}]
         pauses = (pause(1, "went_on", "Cut"), pause(3000, "sent_by_silence", "Done"))

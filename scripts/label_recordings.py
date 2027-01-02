@@ -96,7 +96,7 @@ def label(
         begun = pauses[0]["pause"] - pauses[0]["seconds"] * 1000
         if rows and sent_at and begun - sent_at < SOON_MS and not rows[-1]["decided"] and rows[-1]["liked"] is None:
             soon = "the next message began soon after: was this sent too early?"
-            rows[-1]["check"] = rows[-1]["check"] or soon
+            rows[-1]["check"] = "; ".join(c for c in (soon, rows[-1]["check"]) if c)
         for i, pause in enumerate(pauses):
             after = pauses[i + 1] if i + 1 < len(pauses) else None
             decided_after = decisions.get(str(after["pause"]), {}) if after else {}
