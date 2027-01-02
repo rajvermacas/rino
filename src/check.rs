@@ -16,7 +16,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
-use tokio::task::JoinSet;
+use tokio::{sync::oneshot, task::JoinSet};
 
 /// How long the speaker is silent before a message is sent by itself, on top of the
 /// pause that ends a stretch of speech. Most pauses to think are shorter.
@@ -84,6 +84,8 @@ pub struct Check {
     pub targets: Vec<Target>,
     /// Whether it may be a request: nothing said before it was a message.
     pub may_ask: bool,
+    /// Lets `task` ask the LLM. `None` once it may.
+    ask: Option<oneshot::Sender<()>>,
     /// Stops when this is dropped.
     pub task: JoinSet<Result<Reading>>,
     pub reading: Option<Reading>,
@@ -134,12 +136,12 @@ impl Check {
         let targets = window.map(Focus::targets).unwrap_or_default();
         let scene = scene(window, &targets);
         let mut task = JoinSet::new();
+        let (ask, go) = oneshot::channel();
         let ended = phrases::strip_stop(&heard, config).map(str::to_owned);
         let (config, text) = (config.llm.clone(), heard.clone());
         let pause = now_ms();
         task.spawn(async move {
-            // Dropped with the check if they go on meanwhile.
-            tokio::time::sleep(wait_to_ask(voice)).await;
+            go.await?;
             match writer::read(&config, &text, &scene, Some(pause)).await {
                 Ok(reading) => Ok(reading),
                 Err(e) => {
@@ -155,6 +157,7 @@ impl Check {
             ended,
             targets,
             may_ask,
+            ask: Some(ask),
             task,
             reading: None,
             problem: None,
@@ -211,8 +214,20 @@ impl Check {
         self.fate.get_or_insert(fate);
     }
 
+    /// Asks the LLM, unless that was done already.
+    pub fn ask_now(&mut self) {
+        if let Some(ask) = self.ask.take() {
+            // It only fails if the task is gone, and then there is nothing to ask for.
+            let _ = ask.send(());
+        }
+    }
+
     /// Whether an answer came just now, or the LLM failed.
+    /// Only for while nobody speaks.
     pub fn poll(&mut self) -> bool {
+        if self.quiet_since.elapsed() >= wait_to_ask(self.voice) {
+            self.ask_now();
+        }
         let Some(answer) = self.task.try_join_next() else {
             return false;
         };
@@ -431,7 +446,7 @@ impl Check {
     }
 }
 
-/// How long to wait before the LLM is asked. Who sounds unfinished mostly goes on at once, and
+/// How long it must be quiet before the LLM is asked. Who sounds unfinished mostly goes on at once, and
 /// then the answer would come too late. It delays no message: those wait longer then anyway.
 fn wait_to_ask(voice: Option<Voice>) -> Duration {
     if voice.is_some_and(|v| v.is_unfinished) {
@@ -483,6 +498,33 @@ mod tests {
         assert!(!wait.is_zero() && wait < DONE_SILENCE);
     }
 
+    #[tokio::test]
+    async fn the_llm_is_not_asked_if_the_speaker_goes_on() {
+        let mut held = check("So I", json!({"kind": "message", "state": "cut"}), 0);
+        held.voice = Some(Voice {
+            score: 0.1,
+            is_unfinished: true,
+        });
+        let (ask, mut go) = oneshot::channel();
+        held.ask = Some(ask);
+        held.poll();
+        assert!(go.try_recv().is_err(), "it was quiet for too short");
+        held.quiet_since -= Duration::from_secs(1);
+        // They speak again, which starts the silence anew.
+        held.quiet_since = Instant::now();
+        held.poll();
+        assert!(go.try_recv().is_err());
+        held.quiet_since -= Duration::from_secs(1);
+        held.poll();
+        assert!(go.try_recv().is_ok());
+
+        let (ask, mut go) = oneshot::channel();
+        held.ask = Some(ask);
+        held.quiet_since = Instant::now();
+        held.ask_now();
+        assert!(go.try_recv().is_ok(), "a click doesn't wait");
+    }
+
     /// A pause `seconds` ago, after words that are no beginning of a message.
     fn check(heard: &str, answer: serde_json::Value, seconds: u64) -> Check {
         Check {
@@ -492,6 +534,7 @@ mod tests {
             ended: None,
             targets: Vec::new(),
             may_ask: false,
+            ask: None,
             task: JoinSet::new(),
             reading: Some(serde_json::from_value(answer).unwrap()),
             problem: None,

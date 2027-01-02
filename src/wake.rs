@@ -622,7 +622,10 @@ impl<'a> Listener<'a> {
                     };
                     draft.note_pause(check.as_ref());
                     end(&mut check, fate);
-                    let check_of_all = check.take().filter(|_| of_all);
+                    let mut check_of_all = check.take().filter(|_| of_all);
+                    if let Some(check) = &mut check_of_all {
+                        check.ask_now();
+                    }
                     if check_of_all.as_ref().is_some_and(|c| !c.task.is_empty()) {
                         check = check_of_all;
                         is_clicked = true;

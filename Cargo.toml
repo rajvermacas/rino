@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 strsim = "0.11"
 tinyasr = { path = "vendor/tinyasr" }
-tokio = { version = "1", features = ["rt", "macros", "process", "signal", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "signal", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
