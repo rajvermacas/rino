@@ -160,15 +160,21 @@ define_class!(
         // send.
         #[unsafe(method(hear:))]
         fn hear_action(&self, sender: &NSPopUpButton) {
-            let name = sender.titleOfSelectedItem();
-            if let Some(sound) = name.and_then(|name| NSSound::soundNamed(&name)) {
-                // From the start, if it still plays.
-                sound.stop();
-                sound.play();
-            }
+            play_chosen(sender);
             SETTINGS.with_borrow(|settings| {
                 if let Some(settings) = settings {
                     settings.offer_to_save();
+                }
+            });
+        }
+
+        // SAFETY: the signature is that of an action method, which only the play buttons send.
+        #[unsafe(method(playSound:))]
+        fn play_sound_action(&self, sender: &NSButton) {
+            SETTINGS.with_borrow(|settings| {
+                let sounds = settings.as_ref().map(|s| &s.sounds);
+                if let Some(menu) = sounds.and_then(|s| s.get(sender.tag() as usize)) {
+                    play_chosen(menu);
                 }
             });
         }
@@ -311,6 +317,16 @@ pub fn model() -> &'static str {
 /// The chosen reasoning effort, from any thread.
 pub fn effort() -> &'static str {
     chosen(EFFORT, &EFFORTS)
+}
+
+/// Plays the sound that a menu shows, so that it can be judged.
+fn play_chosen(menu: &NSPopUpButton) {
+    let name = menu.titleOfSelectedItem();
+    if let Some(sound) = name.and_then(|name| NSSound::soundNamed(&name)) {
+        // From the start, if it still plays.
+        sound.stop();
+        sound.play();
+    }
 }
 
 /// The sound to play then, from any thread. `None` if the speaker wants none.
@@ -541,7 +557,7 @@ impl Settings {
         let key = key_field(main, 78.0);
         let labels = [
             heading(main, "Rino’s sounds", 676.0),
-            small_print(main, "Choose one to hear it.", 648.0),
+            small_print(main, "Choose one, or press ▶, to hear it.", 648.0),
             heading(main, "Your messages", 504.0),
             small_print(
                 main,
@@ -647,10 +663,32 @@ impl Settings {
             for label in &labels {
                 content.addSubview(label);
             }
-            for ((_, when, _), menu) in CHIMES.iter().zip(&sounds) {
+            for (i, ((_, when, _), menu)) in CHIMES.iter().zip(&sounds).enumerate() {
                 let y = menu.frame().origin.y + 5.0;
                 content.addSubview(&small_print(main, when, y));
                 content.addSubview(menu);
+                let name = NSString::from_str(&format!("Play the sound for “{when}”"));
+                // SAFETY: the target implements the action and is kept in `Settings`.
+                let play = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &NSString::from_str("▶"),
+                        Some(target.as_ref()),
+                        Some(sel!(playSound:)),
+                        main,
+                    )
+                };
+                play.setToolTip(Some(&name));
+                play.setTag(i as isize);
+                let mut frame = menu.frame();
+                frame.size.width -= 44.0;
+                menu.setFrame(frame);
+                play.setFrame(rect(
+                    WIDTH - PAD - 40.0,
+                    frame.origin.y,
+                    40.0,
+                    frame.size.height,
+                ));
+                content.addSubview(&play);
             }
             content.addSubview(&messages);
             content.addSubview(&keep);
