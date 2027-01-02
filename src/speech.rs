@@ -184,7 +184,9 @@ impl Recognizer {
         let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
         let gain = (0.3 / peak.max(0.001)).max(1.0);
         let louder: Vec<f32> = samples.iter().map(|s| s * gain).collect();
-        self.write(&[&silence, &louder[..], &silence].concat(), before)
+        let (text, _) = self.write(&[&silence, &louder[..], &silence].concat(), before)?;
+        // The voice is judged as it was, without the silence that was added.
+        Ok((text, voice))
     }
 
     fn write(&self, samples: &[f32], before: &[f32]) -> Result<(String, Option<Voice>)> {

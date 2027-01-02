@@ -134,7 +134,9 @@ define_class!(
 pub fn open(main: MainThreadMarker) {
     REVIEW.with_borrow_mut(|review| {
         let review = review.get_or_insert_with(|| Review::new(main));
-        review.fill(main);
+        if !review.has_unsaved_reason() {
+            review.fill(main);
+        }
         #[allow(deprecated)]
         NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
         review.window.makeKeyAndOrderFront(None);
@@ -145,7 +147,7 @@ pub fn open(main: MainThreadMarker) {
 pub fn open_last(main: MainThreadMarker) {
     open(main);
     REVIEW.with_borrow_mut(|review| {
-        if let Some(review) = review {
+        if let Some(review) = review.as_mut().filter(|r| !r.has_unsaved_reason()) {
             review.select(0);
             review.ask_what_went_wrong();
         }
@@ -487,8 +489,16 @@ impl Review {
         self.write_reason("");
     }
 
-    /// Saves the reason and the problem for the chosen message.
-    /// Whether that worked.
+    /// Whether they are still writing a reason, which opening the list again would lose.
+    fn has_unsaved_reason(&self) -> bool {
+        let Some((index, Some(_))) = self.chosen else {
+            return false;
+        };
+        let saved = feedback::opinion(&self.messages[index]).map_or(String::new(), |o| o.reason);
+        self.window.isVisible() && self.reason.stringValue().to_string() != saved
+    }
+
+    /// Saves the reason and the problem for the chosen message. Whether that worked.
     fn save(&self) -> bool {
         let Some((index, Some(liked))) = self.chosen else {
             return false;
