@@ -43,8 +43,10 @@ messages with a thumb up and a thumb down, and an optional reason for either.
 `feedback.jsonl`, beside `recordings/`, has a line per click; the newest one with the same
 `sent_at` counts. (`sent.jsonl` is only that list, with no opinions.) `message` is that of the recordings, or null if there are none.
 It holds `liked`, `reason`, `heard` (what was said), `sent` (what Rino typed), and where it
-went: `app`, `window`, `text_box`, `place_because`. `doubts` are the pauses at which Rino
-waited, with its `state` and `why`.
+went: `app`, `window`, `text_box`, `place_because`. `pauses` are its pauses
+with what Muse said (`state`, empty if it had no time, and `why`) and the voice classifier
+(`voice`, `sounds_unfinished`). Older feedback has `doubts` instead: only the pauses at which
+Rino waited.
 
 - **Liked**: unless the reason says otherwise, the last pause was finished, and the place and the text were right. It says
   nothing about the earlier pauses, so a false Incomplete before it still counts.
@@ -54,7 +56,7 @@ waited, with its `state` and `why`.
 | `problem` | They mean | Label |
 |---|---|---|
 | `too_early` | sent while they had more to say | last pause `more-to-come`; the script does it |
-| `too_late` | Rino waited though they had finished | you decide which pause in `doubts` was `finished` |
+| `too_late` | Rino waited though they had finished | you decide which pause in `pauses` (or `doubts`) was `finished` |
 | `text` | words changed or misheard | unchanged; an example for the text |
 | `place` | wrong app, window or section | unchanged; an example for choosing the place |
 | `other`, or empty | see `reason` | read it, and decide which of the above it is |

@@ -2,7 +2,7 @@
 //! only opens from the settings.
 
 use crate::{
-    feedback::{self, Opinion, PROBLEMS, Sent},
+    feedback::{self, Opinion, PROBLEMS, Pause, Sent},
     playback, recordings,
 };
 use dispatch2::DispatchQueue;
@@ -531,11 +531,12 @@ impl Review {
 enum Style {
     Small,
     Said,
+    /// Where Muse or the classifier took it for unfinished.
     Doubt,
 }
 
-/// What the list says about a message: where it went, what the LLM was given, and where Rino
-/// waited and sent it. Not what the LLM made of it, as this is about the speech.
+/// What the list says about a message: where it went, what the LLM was given, and what was
+/// made of each pause. Not what the LLM wrote, as this is about the speech.
 fn lines(message: &Sent, when: &NSDateFormatter) -> Vec<(String, Style)> {
     let date = NSDate::dateWithTimeIntervalSince1970(message.at as f64 / 1000.0);
     let date = when.stringFromDate(&date).to_string();
@@ -547,23 +548,41 @@ fn lines(message: &Sent, when: &NSDateFormatter) -> Vec<(String, Style)> {
         (format!("{date}  ·  {}", place.join(" / ")), Style::Small),
         (heard.to_owned(), Style::Said),
     ];
-    for doubt in &message.doubts {
-        let state = if doubt.state == "Open" {
-            "Maybe more"
+    for (i, pause) in message.pauses.iter().enumerate() {
+        let is_doubtful = pause.sounds_unfinished || matches!(&pause.state[..], "Cut" | "Open");
+        let style = if is_doubtful {
+            Style::Doubt
         } else {
-            "Incomplete"
+            Style::Small
         };
-        let why = if doubt.why.is_empty() {
-            "no reason given"
-        } else {
-            &doubt.why
-        };
-        let text = format!("{state} after “…{}”:  {why}", last_words(&doubt.heard));
-        lines.push((text, Style::Doubt));
+        lines.push((verdicts(i + 1, pause), style));
     }
     let sent = format!("Sent after “…{}”", last_words(heard));
     lines.push((sent, Style::Small));
     lines
+}
+
+/// What Muse said about the words at a pause, and the classifier about the voice.
+fn verdicts(number: usize, pause: &Pause) -> String {
+    let words = match &pause.state[..] {
+        "Cut" => "incomplete",
+        "Open" => "maybe more",
+        "Done" => "complete",
+        "Send" => "complete, you asked to send it",
+        _ => "no answer by then",
+    };
+    let why = if pause.why.is_empty() {
+        String::new()
+    } else {
+        format!(". {}", pause.why)
+    };
+    let voice = match pause.voice {
+        Some(score) if pause.sounds_unfinished => format!("incomplete ({score:.2})"),
+        Some(score) => format!("complete ({score:.2})"),
+        None => "no score".to_owned(),
+    };
+    let after = last_words(&pause.heard);
+    format!("Pause {number}, after “…{after}”\n    Muse: {words}{why}\n    Classifier: {voice}")
 }
 
 fn last_words(text: &str) -> String {
@@ -627,4 +646,28 @@ fn small(main: MainThreadMarker, text: &str) -> Retained<NSTextField> {
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_shows_both_verdicts() {
+        let mut pause = Pause {
+            heard: "please merge it to the".into(),
+            state: "Cut".into(),
+            why: "Merge it to what?".into(),
+            voice: Some(0.314),
+            sounds_unfinished: true,
+            ..Pause::default()
+        };
+        let text = verdicts(2, &pause);
+        assert!(text.starts_with("Pause 2, after “…please merge it to the”"));
+        assert!(text.contains("Muse: incomplete. Merge it to what?"));
+        assert!(text.contains("Classifier: incomplete (0.31)"));
+        pause = Pause::default();
+        assert!(verdicts(1, &pause).contains("Muse: no answer by then\n"));
+        assert!(verdicts(1, &pause).contains("Classifier: no score"));
+    }
 }

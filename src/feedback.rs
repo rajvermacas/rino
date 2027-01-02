@@ -16,16 +16,23 @@ use std::{
 /// How many messages can be looked back at.
 const KEPT: usize = 50;
 
-/// A pause at which Rino waited, as the message looked unfinished.
+/// A pause in a message, and who took it for finished there.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Doubt {
+pub struct Pause {
     /// When the pause began, in ms. Its recording goes by it.
     pub pause: u64,
     /// All that had been said by then.
     pub heard: String,
-    /// `Cut` is Incomplete, `Open` is Maybe more.
+    /// What the LLM said: `Cut` is Incomplete, `Open` is Maybe more. Empty if it had no time
+    /// to answer, or failed.
     pub state: String,
+    /// The LLM's reason to wait.
     pub why: String,
+    /// How finished the voice sounded, from 0 to 1, if Rino could tell.
+    #[serde(default)]
+    pub voice: Option<f32>,
+    #[serde(default)]
+    pub sounds_unfinished: bool,
 }
 
 /// A message that was sent.
@@ -39,9 +46,9 @@ pub struct Sent {
     pub heard: String,
     /// What Rino typed.
     pub text: String,
-    /// Missing in messages from before this was kept.
-    #[serde(default)]
-    pub doubts: Vec<Doubt>,
+    /// Older messages have only those at which Rino waited, as `doubts`, or none.
+    #[serde(default, alias = "doubts")]
+    pub pauses: Vec<Pause>,
     pub app: String,
     pub window: String,
     /// The name of the text box, if it has one.
@@ -152,7 +159,7 @@ fn about(message: &Sent, opinion: &Opinion) -> Value {
         "reason": opinion.reason.trim(),
         "heard": message.heard,
         "sent": message.text,
-        "doubts": message.doubts,
+        "pauses": message.pauses,
         "app": message.app,
         "window": message.window,
         "text_box": message.text_box,
@@ -205,6 +212,20 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(kept.len(), KEPT);
         assert_eq!(kept[0], message(3));
+    }
+
+    #[test]
+    fn reads_the_pauses_of_older_messages() {
+        let mut old = serde_json::to_value(message(1)).unwrap();
+        let fields = old.as_object_mut().unwrap();
+        fields.remove("pauses");
+        fields.insert(
+            "doubts".into(),
+            json!([{"pause": 5, "heard": "to the", "state": "Cut", "why": "cut off"}]),
+        );
+        let read: Sent = serde_json::from_value(old).unwrap();
+        assert_eq!(read.pauses[0].state, "Cut");
+        assert_eq!(read.pauses[0].voice, None);
     }
 
     #[test]

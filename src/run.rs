@@ -428,9 +428,9 @@ impl App {
             return Ok(None);
         }
         let number = draft.as_ref().and_then(|(d, _)| d.number());
-        let doubts = draft
+        let pauses = draft
             .as_ref()
-            .map_or(Vec::new(), |(d, _)| d.doubts().to_vec());
+            .map_or(Vec::new(), |(d, _)| d.pauses().to_vec());
         let heard = match &draft {
             Some((draft, _)) => draft.text(""),
             None => message.text.clone(),
@@ -635,7 +635,7 @@ impl App {
             at: feedback::now_ms(),
             heard,
             text: text.clone(),
-            doubts,
+            pauses,
             app: target.info.app_name.clone(),
             window: target.info.window_title.clone(),
             text_box: target.info.ax_label_or_placeholder.clone(),

@@ -4,7 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     chime::{self, Chime},
     config::Config,
-    feedback::{Doubt, now_ms},
+    feedback::{Pause, now_ms},
     hex::Hex,
     loudness::Usual,
     macos::{
@@ -58,8 +58,8 @@ pub struct Draft {
     clips: Vec<Clip>,
     /// The number of its first pause, which its recordings go by.
     began: Option<u64>,
-    /// Where it looked unfinished so far.
-    doubts: Vec<Doubt>,
+    /// Its pauses so far.
+    pauses: Vec<Pause>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -76,22 +76,24 @@ impl Draft {
         self.began
     }
 
-    pub fn doubts(&self) -> &[Doubt] {
-        &self.doubts
+    pub fn pauses(&self) -> &[Pause] {
+        &self.pauses
     }
 
-    /// Notes that it looked unfinished at this pause, if it did.
-    fn note_doubt(&mut self, check: Option<&Check>) {
+    /// Notes what the LLM and the voice said at this pause.
+    fn note_pause(&mut self, check: Option<&Check>) {
         let Some(check) = check else { return };
-        let state = check.state();
-        if let Some(state @ (State::Cut | State::Open)) = state {
-            self.doubts.push(Doubt {
-                pause: check.pause,
-                heard: check.heard.clone(),
-                state: format!("{state:?}"),
-                why: check.why(),
-            });
-        }
+        // A click may come back to the same pause, once the LLM has answered.
+        self.pauses.retain(|p| p.pause != check.pause);
+        let state = check.reading.as_ref().map(|r| r.state);
+        self.pauses.push(Pause {
+            pause: check.pause,
+            heard: check.heard.clone(),
+            state: state.map_or(String::new(), |state| format!("{state:?}")),
+            why: check.reason(),
+            voice: check.voice.map(|v| v.score),
+            sounds_unfinished: check.voice.is_some_and(|v| v.is_unfinished),
+        });
     }
 
     /// Empties it because the speaker doesn't want it, and deletes its recordings.
@@ -527,11 +529,16 @@ impl Check {
         self.reading.as_ref().map(|r| r.state)
     }
 
-    /// Why it isn't sent at once, in the LLM's words. Empty if it is, or if that is unknown.
+    /// Why it isn't sent at once. Empty if it is, or if that is unknown.
     fn why(&self) -> String {
         if self.waits_for_voice() {
             return VOICE_GOES_ON.to_owned();
         }
+        self.reason()
+    }
+
+    /// The LLM's reason to wait, if it has one.
+    fn reason(&self) -> String {
         let reading = self.reading.as_ref();
         let reading = reading.filter(|r| matches!(r.state, State::Cut | State::Open));
         let why = reading.and_then(|r| r.why.as_deref());
@@ -882,7 +889,7 @@ impl<'a> Listener<'a> {
                     } else {
                         Fate::WentOn
                     };
-                    draft.note_doubt(check.as_ref());
+                    draft.note_pause(check.as_ref());
                     end(&mut check, fate);
                     let check_of_all = check.take().filter(|_| of_all);
                     if check_of_all.as_ref().is_some_and(|c| !c.task.is_empty()) {
@@ -997,7 +1004,7 @@ impl<'a> Listener<'a> {
                         is_doubtful = draft.clips.is_empty() && self.segmenter.is_brief();
                         let may_ask = draft.clips.is_empty()
                             || check.as_ref().is_some_and(Check::is_undecided);
-                        draft.note_doubt(check.as_ref());
+                        draft.note_pause(check.as_ref());
                         end(&mut check, Fate::WentOn);
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
@@ -1097,6 +1104,7 @@ impl<'a> Listener<'a> {
                         // The LLM failed, and only closing words send it then.
                         None => Fate::SentByVoice,
                     });
+                    draft.note_pause(Some(check));
                     return Ok(self.finished(check.said(), check.exact(), draft));
                 }
                 let status = if is_doubtful && check.reading.is_some() {
