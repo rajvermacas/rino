@@ -12,9 +12,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationWillTerminateNotification, NSBackingStoreType, NSButton, NSColor,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSMenu, NSMenuItem,
-    NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
-    NSWindowStyleMask,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextDidChangeNotification, NSFont,
+    NSImage, NSMenu, NSMenuItem, NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField,
+    NSVariableStatusItemLength, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSBundle, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
@@ -69,6 +69,17 @@ const KEEP_RECORDINGS: &str = "KeepRecordings";
 /// Whether the button to teach Rino was clicked.
 static TEACH: AtomicBool = AtomicBool::new(false);
 
+/// What can be changed in the window. Nothing of it counts until it is saved.
+#[derive(Clone, Default, PartialEq)]
+struct Form {
+    /// Masked, unless another was typed.
+    key: String,
+    language: String,
+    model: String,
+    effort: String,
+    keeps: bool,
+}
+
 struct Settings {
     window: Retained<NSWindow>,
     /// Shows the saved key, masked, until another is typed over it.
@@ -76,6 +87,13 @@ struct Settings {
     status: Retained<NSTextField>,
     /// Can also be changed by voice.
     language: Retained<NSPopUpButton>,
+    model: Retained<NSPopUpButton>,
+    effort: Retained<NSPopUpButton>,
+    keep: Retained<NSButton>,
+    /// Only enabled if there is something to save.
+    save: Retained<NSButton>,
+    /// What the window showed before the user changed anything.
+    saved: RefCell<Form>,
     /// Buttons and menus do not keep their target alive.
     _target: Retained<Actions>,
     _icon: Retained<NSStatusItem>,
@@ -122,36 +140,14 @@ define_class!(
             review::open(self.mtm());
         }
 
-        // SAFETY: the signature is that of an action method, which only the
-        // checkbox for recordings sends.
-        #[unsafe(method(keepRecordings:))]
-        fn keep_recordings_action(&self, sender: &NSButton) {
-            let keeps = sender.state() == NSControlStateValueOn;
-            NSUserDefaults::standardUserDefaults()
-                .setBool_forKey(keeps, &NSString::from_str(KEEP_RECORDINGS));
-            tracing::info!("{KEEP_RECORDINGS}: {keeps}");
-        }
-
-        // SAFETY: the signature is that of an action method, which only the
-        // language menu sends.
-        #[unsafe(method(chooseLanguage:))]
-        fn choose_language_action(&self, sender: &NSPopUpButton) {
-            save_choice(sender, LANGUAGE);
-            hud::language_changed();
-        }
-
-        // SAFETY: the signature is that of an action method, which only the
-        // model menu sends.
-        #[unsafe(method(chooseModel:))]
-        fn choose_model_action(&self, sender: &NSPopUpButton) {
-            save_choice(sender, MODEL);
-        }
-
-        // SAFETY: the signature is that of an action method, which only the
-        // effort menu sends.
-        #[unsafe(method(chooseEffort:))]
-        fn choose_effort_action(&self, sender: &NSPopUpButton) {
-            save_choice(sender, EFFORT);
+        // SAFETY: the signature is that of an action method, and of a notification's.
+        #[unsafe(method(changed:))]
+        fn changed_action(&self, _: Option<&NSObject>) {
+            SETTINGS.with_borrow(|settings| {
+                if let Some(settings) = settings {
+                    settings.offer_to_save();
+                }
+            });
         }
     }
 );
@@ -264,8 +260,10 @@ pub fn set_language(language: Language) -> &'static str {
     DispatchQueue::main().exec_async(move || {
         SETTINGS.with_borrow(|settings| {
             if let Some(settings) = settings {
+                settings.saved.borrow_mut().language = name.to_owned();
                 let name = NSString::from_str(name);
                 settings.language.selectItemWithTitle(&name);
+                settings.offer_to_save();
             }
         });
     });
@@ -283,17 +281,19 @@ pub fn effort() -> &'static str {
 }
 
 /// The saved choice, or else the first.
-fn chosen<T: Copy>(setting: &str, choices: &[(&str, T)]) -> T {
+fn chosen<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> T {
+    saved_choice(setting, choices).1
+}
+
+fn chosen_name<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> &'static str {
+    saved_choice(setting, choices).0
+}
+
+fn saved_choice<T: Copy>(setting: &str, choices: &[(&'static str, T)]) -> (&'static str, T) {
     let saved = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str(setting));
     let saved = saved.map(|s| s.to_string()).unwrap_or_default();
     let choice = choices.iter().find(|(name, _)| *name == saved);
-    choice.unwrap_or(&choices[0]).1
-}
-
-fn save_choice(menu: &NSPopUpButton, setting: &str) {
-    if let Some(title) = menu.titleOfSelectedItem() {
-        save_name(setting, &title);
-    }
+    *choice.unwrap_or(&choices[0])
 }
 
 fn save_name(setting: &str, name: &NSString) {
@@ -346,27 +346,22 @@ fn levels_in(text: &str) -> Vec<f32> {
         .collect()
 }
 
-/// A menu at `y` that saves with `action`.
-fn choice_menu<T: Copy + PartialEq>(
+/// A menu at `y`. `Settings::show_saved` chooses what is saved.
+fn choice_menu<T>(
     main: MainThreadMarker,
     target: &Actions,
-    action: Sel,
     y: f64,
     choices: &[(&str, T)],
-    current: T,
 ) -> Retained<NSPopUpButton> {
     let frame = rect(WIDTH - PAD - 200.0, y, 200.0, 26.0);
     let menu = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(main), frame, false);
-    for (name, choice) in choices {
+    for (name, _) in choices {
         menu.addItemWithTitle(&NSString::from_str(name));
-        if *choice == current {
-            menu.selectItemWithTitle(&NSString::from_str(name));
-        }
     }
     // SAFETY: the target implements the action and is kept in `Settings`.
     unsafe {
         menu.setTarget(Some(target.as_ref()));
-        menu.setAction(Some(action));
+        menu.setAction(Some(sel!(changed:)));
     }
     menu
 }
@@ -401,8 +396,12 @@ pub fn open() {
             if let Some(settings) = settings {
                 #[allow(deprecated)]
                 NSApplication::sharedApplication(main).activateIgnoringOtherApps(true);
+                // What they have changed but not saved stays, if it is open already.
+                let is_open = settings.window.isVisible();
                 settings.window.makeKeyAndOrderFront(None);
-                settings.show_keys();
+                if !is_open {
+                    settings.show_saved();
+                }
             }
         });
     });
@@ -413,14 +412,30 @@ fn save() {
         let (Some(settings), Some(name)) = (settings, KEY_NAME.get()) else {
             return;
         };
-        match save_key(name, settings.key.stringValue().to_string().trim()) {
-            Ok(()) => {
-                settings.show_keys();
-                settings.say("", &NSColor::secondaryLabelColor());
-                settings.window.close();
-            }
-            Err(e) => settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor()),
+        let (new, old) = (settings.form(), settings.saved.borrow().clone());
+        // First, as only this can fail.
+        if let Err(e) = save_key(name, &new.key) {
+            settings.say(&format!("Not saved: {e:#}"), &NSColor::systemRedColor());
+            return;
         }
+        for (setting, new, old) in [
+            (LANGUAGE, &new.language, &old.language),
+            (MODEL, &new.model, &old.model),
+            (EFFORT, &new.effort, &old.effort),
+        ] {
+            if new != old {
+                save_name(setting, &NSString::from_str(new));
+            }
+        }
+        if new.language != old.language {
+            hud::language_changed();
+        }
+        if new.keeps != old.keeps {
+            NSUserDefaults::standardUserDefaults()
+                .setBool_forKey(new.keeps, &NSString::from_str(KEEP_RECORDINGS));
+            tracing::info!("{KEEP_RECORDINGS}: {}", new.keeps);
+        }
+        settings.window.close();
     });
 }
 
@@ -500,23 +515,18 @@ impl Settings {
                 110.0,
             ),
         ];
-        let language = choice_menu(
-            main,
-            &target,
-            sel!(chooseLanguage:),
-            255.0,
-            &LANGUAGES,
-            language(),
-        );
-        let model = choice_menu(main, &target, sel!(chooseModel:), 173.0, &MODELS, model());
-        let effort = choice_menu(
-            main,
-            &target,
-            sel!(chooseEffort:),
-            137.0,
-            &EFFORTS,
-            effort(),
-        );
+        let language = choice_menu(main, &target, 255.0, &LANGUAGES);
+        let model = choice_menu(main, &target, 173.0, &MODELS);
+        let effort = choice_menu(main, &target, 137.0, &EFFORTS);
+        // SAFETY: the target implements the action and lives as long as the app.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &target,
+                sel!(changed:),
+                Some(NSControlTextDidChangeNotification),
+                Some(&key),
+            );
+        }
         let status = NSTextField::labelWithString(&NSString::new(), main);
         status.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         status.setFrame(rect(PAD, 50.0, inner, 18.0));
@@ -555,15 +565,10 @@ impl Settings {
             NSButton::checkboxWithTitle_target_action(
                 &NSString::from_str("Keep my recordings"),
                 Some(target.as_ref()),
-                Some(sel!(keepRecordings:)),
+                Some(sel!(changed:)),
                 main,
             )
         };
-        keep.setState(if keeps_recordings() {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
         keep.setFrame(rect(WIDTH - PAD - 160.0, 420.0, 160.0, 22.0));
         let version = NSTextField::labelWithString(&NSString::from_str(&version()), main);
         version.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -591,19 +596,58 @@ impl Settings {
             key,
             status,
             language,
+            model,
+            effort,
+            keep,
+            save: button,
+            saved: RefCell::default(),
             _target: target,
             _icon: icon,
         }
     }
 
-    fn show_keys(&self) {
-        if let Some(name) = KEY_NAME.get() {
-            let text = setup::api_key(name).map_or(String::new(), |key| masked(&key));
-            self.key.setStringValue(&NSString::from_str(&text));
+    /// Shows what is saved, and forgets what was changed but not saved.
+    fn show_saved(&self) {
+        let key = KEY_NAME.get().and_then(|name| setup::api_key(name));
+        let key = key.map_or(String::new(), |key| masked(&key));
+        self.key.setStringValue(&NSString::from_str(&key));
+        for (menu, name) in [
+            (&self.language, language_name()),
+            (&self.model, chosen_name(MODEL, &MODELS)),
+            (&self.effort, chosen_name(EFFORT, &EFFORTS)),
+        ] {
+            menu.selectItemWithTitle(&NSString::from_str(name));
         }
+        self.keep.setState(if keeps_recordings() {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        self.saved.replace(self.form());
+        self.offer_to_save();
         // All selected, so that pasting replaces it.
         // SAFETY: any sender is allowed, and none is given.
         unsafe { self.key.selectText(None) };
+    }
+
+    /// What the window shows now.
+    fn form(&self) -> Form {
+        let title = |menu: &NSPopUpButton| {
+            let title = menu.titleOfSelectedItem();
+            title.map(|t| t.to_string()).unwrap_or_default()
+        };
+        Form {
+            key: self.key.stringValue().to_string().trim().to_owned(),
+            language: title(&self.language),
+            model: title(&self.model),
+            effort: title(&self.effort),
+            keeps: self.keep.state() == NSControlStateValueOn,
+        }
+    }
+
+    fn offer_to_save(&self) {
+        let is_changed = self.form() != *self.saved.borrow();
+        self.save.setEnabled(is_changed);
         self.say("", &NSColor::secondaryLabelColor());
     }
 
