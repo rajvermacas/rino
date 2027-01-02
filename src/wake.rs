@@ -534,8 +534,8 @@ impl<'a> Listener<'a> {
         } else {
             BY_REMARK.to_owned()
         };
-        let start_check = |heard: String, window: Option<&Focus>, quiet_since, may_ask| {
-            reads.then(|| Check::start(config, heard, window, quiet_since, may_ask))
+        let start_check = |heard: String, window: Option<&Focus>, quiet_since, may_ask, voice| {
+            reads.then(|| Check::start(config, heard, window, quiet_since, may_ask, voice))
         };
         let mut check: Option<Check> = None;
         let mut next_refresh = Instant::now();
@@ -605,7 +605,7 @@ impl<'a> Listener<'a> {
                             draft.note_pause(Some(before));
                             before.end(Fate::WentOn);
                             let now = Instant::now();
-                            check = start_check(said, started_in.as_ref(), now, false);
+                            check = start_check(said, started_in.as_ref(), now, false, None);
                             if let Some(check) = &mut check {
                                 check.earlier = note;
                             }
@@ -739,10 +739,14 @@ impl<'a> Listener<'a> {
                         let note = check.as_ref().and_then(Check::note);
                         draft.note_pause(check.as_ref());
                         end(&mut check, Fate::WentOn);
-                        check =
-                            start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
+                        check = start_check(
+                            heard.clone(),
+                            started_in.as_ref(),
+                            quiet_since,
+                            may_ask,
+                            voice,
+                        );
                         if let Some(check) = &mut check {
-                            check.voice = voice;
                             check.earlier = note;
                             let message = *draft.began.get_or_insert(check.pause);
                             check.recording = settings::keeps_recordings().then(|| Recording {
@@ -833,7 +837,13 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                         // A begun message waits for the speaker to go on.
                         if is_ready {
-                            check = start_check(rest, started_in.as_ref(), Instant::now(), may_ask);
+                            check = start_check(
+                                rest,
+                                started_in.as_ref(),
+                                Instant::now(),
+                                may_ask,
+                                None,
+                            );
                         }
                         show(BY_REMARK.into(), false, draft.text(""));
                     }

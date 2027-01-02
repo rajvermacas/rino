@@ -129,6 +129,7 @@ impl Check {
         window: Option<&Focus>,
         quiet_since: Instant,
         may_ask: bool,
+        voice: Option<Voice>,
     ) -> Self {
         let targets = window.map(Focus::targets).unwrap_or_default();
         let scene = scene(window, &targets);
@@ -137,6 +138,8 @@ impl Check {
         let (config, text) = (config.llm.clone(), heard.clone());
         let pause = now_ms();
         task.spawn(async move {
+            // Dropped with the check if they go on meanwhile.
+            tokio::time::sleep(wait_to_ask(voice)).await;
             match writer::read(&config, &text, &scene, Some(pause)).await {
                 Ok(reading) => Ok(reading),
                 Err(e) => {
@@ -158,7 +161,7 @@ impl Check {
             earlier: None,
             rest: None,
             answered_after: None,
-            voice: None,
+            voice,
             quiet_since,
             recording: None,
         }
@@ -428,6 +431,16 @@ impl Check {
     }
 }
 
+/// How long to wait before the LLM is asked. Who sounds unfinished mostly goes on at once, and
+/// then the answer would come too late. It delays no message: those wait longer then anyway.
+fn wait_to_ask(voice: Option<Voice>) -> Duration {
+    if voice.is_some_and(|v| v.is_unfinished) {
+        Duration::from_millis(500)
+    } else {
+        Duration::ZERO
+    }
+}
+
 /// The voice only makes a finished message wait a bit longer. It can't send anything, stop
 /// "send it now", or hold up a request to Rino.
 fn is_held_by_voice(kind: Kind, state: State, voice: Option<Voice>) -> bool {
@@ -455,6 +468,19 @@ mod tests {
         for state in [State::Send, State::Cut, State::Open] {
             assert!(!is_held_by_voice(Kind::Message, state, voice(true)));
         }
+    }
+
+    #[test]
+    fn only_an_unfinished_voice_delays_the_question() {
+        let voice = |is_unfinished| {
+            Some(Voice {
+                score: 0.5,
+                is_unfinished,
+            })
+        };
+        assert!(wait_to_ask(voice(false)).is_zero() && wait_to_ask(None).is_zero());
+        let wait = wait_to_ask(voice(true));
+        assert!(!wait.is_zero() && wait < DONE_SILENCE);
     }
 
     /// A pause `seconds` ago, after words that are no beginning of a message.
