@@ -626,12 +626,18 @@ def reading_schema() -> dict:
     }
 
 
+def without_last_mark(said: str) -> str:
+    """As `without_last_mark` in src/writer.rs does for English."""
+    words = said.rstrip(" \n\t.?!…,।")
+    return words + ("?" if "?" in said[len(words):] else "")
+
+
 def input_of(case: dict) -> dict:
     """What the LLM gets for a case: what Rino really sent, or a plain window without that."""
     if case.get("request"):
         return case["request"]["input"]
     return {
-        "said": case["text"],
+        "said": without_last_mark(case["text"]),
         "boxes": {"1": "Ask anything"},
         "app": "OpenCode",
         "window": "OpenCode",

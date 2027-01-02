@@ -323,7 +323,7 @@ impl Review {
             // SAFETY: the target implements the action and is kept in `Review`.
             let row = unsafe {
                 NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(message.heard.trim()),
+                    &NSString::from_str(message.all_heard()),
                     Some(self.target.as_ref()),
                     Some(sel!(select:)),
                     main,
@@ -458,8 +458,8 @@ impl Review {
         let is_disliked = opinion.is_some_and(|o| !o.liked);
         self.show_problem(opinion.map_or("", |o| &o.problem), is_disliked);
         let message = &self.messages[index];
-        let start: String = message.heard.trim().chars().take(40).collect();
-        let dots = if start.len() < message.heard.trim().len() {
+        let start: String = message.all_heard().chars().take(40).collect();
+        let dots = if start.len() < message.all_heard().len() {
             "…"
         } else {
             ""
@@ -549,7 +549,7 @@ fn lines(message: &Sent, when: &NSDateFormatter) -> Vec<(String, Style)> {
     let place = [&message.app, &message.window, &message.text_box];
     let place: Vec<_> = place.into_iter().filter(|p| !p.is_empty()).collect();
     let place = place.into_iter().map(String::as_str).collect::<Vec<_>>();
-    let heard = message.heard.trim();
+    let heard = message.all_heard();
     let mut lines = vec![
         (format!("{date}  ·  {}", place.join(" / ")), Style::Small),
         (heard.to_owned(), Style::Said),

@@ -1,7 +1,7 @@
 //! Turns a spoken request, such as "comment great video", into the text for a box.
 //! An LLM does this, and it also decides what is a request and what is a message.
 
-use crate::{config::LlmConfig, macos::settings, router, setup};
+use crate::{config::LlmConfig, macos::settings, router, setup, speech::Language};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -316,6 +316,15 @@ fn once(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
     (text.rfind(part) == Some(start) && !is_inside).then_some(start..end)
 }
 
+/// A full stop at the end is at every pause, whatever was meant, so it would mislead the LLM.
+/// Cohere, which writes English, only ends whole questions with a question mark. Without it,
+/// "And why?" looks cut off. TinyASR, which writes Hindi, isn't that good.
+fn without_last_mark(said: &str, language: Language) -> String {
+    let words = said.trim_end_matches(|c: char| c.is_whitespace() || ".?!…,।".contains(c));
+    let is_question = language == Language::English && said[words.len()..].contains('?');
+    format!("{words}{}", if is_question { "?" } else { "" })
+}
+
 /// Whether the speaker is finished and what they want: which words are the message and
 /// which box it is for, or what to do. `pause` stands for it in the log. Without one, `said`
 /// is one step of a request.
@@ -329,8 +338,7 @@ pub async fn read(
         .zip(&scene.boxes)
         .map(|(i, name)| (i.to_string(), name.as_str().into()))
         .collect();
-    // The small speech model puts a mark at every pause, whatever was meant.
-    let said = said.trim_end_matches(|c: char| c.is_whitespace() || ".?!…,।".contains(c));
+    let said = without_last_mark(said, settings::language());
     let mut input = json!({
         "said": said,
         "boxes": boxes,
@@ -604,6 +612,17 @@ fn session() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_english_question_keeps_its_mark() {
+        let asked = |said| without_last_mark(said, Language::English);
+        assert_eq!(asked("Was it called? And why? "), "Was it called? And why?");
+        assert_eq!(asked("Why?!"), "Why?");
+        assert_eq!(asked("Merge it to the."), "Merge it to the");
+        assert_eq!(asked("Is it on? I think..."), "Is it on? I think");
+        assert_eq!(asked("?"), "?");
+        assert_eq!(without_last_mark("Kya hua?", Language::Hindi), "Kya hua");
+    }
 
     #[test]
     fn a_choice_allows_only_the_known_ids() {

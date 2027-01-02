@@ -42,7 +42,8 @@ pub struct Sent {
     pub message: Option<u64>,
     /// When it was sent, in ms. Tells it from any other.
     pub at: u64,
-    /// What the speaker said, as it was heard.
+    /// The message, as it was heard. It may lack what was said to Rino, such as where to
+    /// send it.
     pub heard: String,
     /// What Rino typed.
     pub text: String,
@@ -58,6 +59,15 @@ pub struct Sent {
     pub version: String,
     pub model: String,
     pub effort: String,
+}
+
+impl Sent {
+    /// All that was said, also to Rino, as far as it is known.
+    pub fn all_heard(&self) -> &str {
+        let heard = self.heard.trim();
+        let all = self.pauses.last().map_or("", |p| p.heard.trim());
+        if all.len() > heard.len() { all } else { heard }
+    }
 }
 
 /// What the user thought of a message.
@@ -157,7 +167,7 @@ fn about(message: &Sent, opinion: &Opinion) -> Value {
         "liked": opinion.liked,
         "problem": opinion.problem,
         "reason": opinion.reason.trim(),
-        "heard": message.heard,
+        "heard": message.all_heard(),
         "sent": message.text,
         "pauses": message.pauses,
         "app": message.app,
@@ -200,6 +210,19 @@ mod tests {
             text: "two\nlines".into(),
             ..Sent::default()
         }
+    }
+
+    #[test]
+    fn what_was_said_to_rino_is_shown_too() {
+        let mut sent = message(1);
+        sent.heard = "Add a button.".into();
+        assert_eq!(sent.all_heard(), "Add a button.");
+        let heard = "Add a button. Send it to the terminal.";
+        sent.pauses.push(Pause {
+            heard: heard.into(),
+            ..Pause::default()
+        });
+        assert_eq!(sent.all_heard(), heard);
     }
 
     #[test]
