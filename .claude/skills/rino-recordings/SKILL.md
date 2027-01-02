@@ -25,7 +25,8 @@ Run from the Rino repository root.
    `meant` is `finished`, `more-to-come`, `command` or `unsure`. Keep what is already there.
 4. Run it again until only the pauses that need the speaker are left. Mark those `unsure`
    and ask them, quoting the words and what came next. Their answer wins over every rule.
-5. Report the counts, the mistakes with their evidence, and what stays unsure.
+5. Before any training, read every label in its message, not only the flagged ones.
+6. Report the counts, the mistakes with their evidence, and what stays unsure.
 
 It writes `recordings-labels.json` (the dataset) and `recordings-audit.md` (to read) beside it.
 
@@ -65,7 +66,10 @@ It writes `recordings-labels.json` (the dataset) and `recordings-audit.md` (to r
   Look at `silence_ms`: over about 3 s after a whole sentence, read it with care.
 - **A message sent too early looks correct**, as its rest becomes the next message. Check
   whether the next message, begun soon after, continues the same thought.
-- **Closing words inside a longer piece** are no command: the piece has content, so label it.
+- **A piece that ends with an order to send it** ("…what do you think? Send it to the chat")
+  has content, but its sound ends with the order. Mark it `unsure`, so it isn't trained on.
+- **Closing words within about a second** of a whole message: the speaker never stopped, so
+  how that piece ended shows little. Mark it `unsure`, too.
 - **Words are often misheard.** Judge the meaning, not the spelling.
 - Never label from `state`: a model trained on it would learn Rino's own mistakes.
 
