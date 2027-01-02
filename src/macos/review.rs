@@ -110,7 +110,7 @@ define_class!(
         fn problem_action(&self, _: Option<&NSObject>) {
             REVIEW.with_borrow(|review| {
                 if let Some(review) = review {
-                    review.save("Saved.");
+                    review.save();
                 }
             });
         }
@@ -120,7 +120,10 @@ define_class!(
         fn save_action(&self, _: Option<&NSObject>) {
             REVIEW.with_borrow(|review| {
                 if let Some(review) = review {
-                    review.save("Saved, with your reason.");
+                    // It stays open if that failed, so that nothing written is lost.
+                    if review.save() {
+                        review.window.close();
+                    }
                 }
             });
         }
@@ -138,12 +141,13 @@ pub fn open(main: MainThreadMarker) {
     });
 }
 
-/// Opens the list at the message that was sent last.
+/// Opens the list at the message that was sent last, ready to write what went wrong.
 pub fn open_last(main: MainThreadMarker) {
     open(main);
     REVIEW.with_borrow_mut(|review| {
         if let Some(review) = review {
             review.select(0);
+            review.ask_what_went_wrong();
         }
     });
 }
@@ -462,10 +466,26 @@ impl Review {
         self.say(&format!("“{start}{dots}”: {ask}"));
     }
 
-    /// Saves the reason and the problem for the chosen message.
-    fn save(&self, done: &str) {
-        let Some((index, Some(liked))) = self.chosen else {
+    /// Lets them write about the chosen message at once, if they haven't rated it yet. It
+    /// only counts as disliked once they save something.
+    fn ask_what_went_wrong(&mut self) {
+        let Some((index, None)) = self.chosen else {
             return;
+        };
+        self.chosen = Some((index, Some(false)));
+        self.reason.setEditable(true);
+        self.save.setEnabled(true);
+        self.show_problem("", true);
+        self.say("What went wrong with this message? Choose below, or write or say it.");
+        self.window.makeFirstResponder(Some(&self.reason));
+        self.write_reason("");
+    }
+
+    /// Saves the reason and the problem for the chosen message.
+    /// Whether that worked.
+    fn save(&self) -> bool {
+        let Some((index, Some(liked))) = self.chosen else {
+            return false;
         };
         let chosen = PROBLEMS.get(self.problem.indexOfSelectedItem().max(0) as usize);
         let opinion = Opinion {
@@ -474,8 +494,15 @@ impl Review {
             reason: self.reason.stringValue().to_string(),
         };
         match feedback::rate(&self.messages[index], &opinion) {
-            Ok(()) => self.say(done),
-            Err(e) => self.say(&format!("Not saved: {e:#}")),
+            Ok(()) => {
+                show_opinion(&self.thumbs[index], Some(liked));
+                self.say("Saved.");
+                true
+            }
+            Err(e) => {
+                self.say(&format!("Not saved: {e:#}"));
+                false
+            }
         }
     }
 
