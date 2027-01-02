@@ -1,7 +1,7 @@
 //! A floating panel with what has been said and what happens to it. It never becomes the active window, so showing or
 //! clicking it leaves the keyboard focus where it was.
 
-use super::{settings, shortcut};
+use super::{review, settings, shortcut};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
@@ -44,6 +44,7 @@ const SEND: isize = -4;
 const COPY: isize = -5;
 const SETTINGS: isize = -6;
 const QUIT: isize = -7;
+const REVIEW: isize = -8;
 
 static CLICKED: AtomicIsize = AtomicIsize::new(NOTHING);
 static MUTED: AtomicBool = AtomicBool::new(false);
@@ -104,6 +105,7 @@ define_class!(
             match sender.tag() {
                 MUTE => toggle_mute(),
                 SETTINGS => settings::open(),
+                REVIEW => review::open_last(self.mtm()),
                 QUIT => NSApplication::sharedApplication(self.mtm()).terminate(None),
                 COPY => {
                     if copy_text() {
@@ -369,12 +371,17 @@ impl Panel {
         };
         button.setTag(tag);
         match tag {
-            SETTINGS => {
-                let name = NSString::from_str("Settings");
+            SETTINGS | REVIEW => {
+                let (name, symbol) = if tag == SETTINGS {
+                    ("Settings", "gearshape.fill")
+                } else {
+                    ("What went wrong with your last message?", "hand.thumbsdown")
+                };
+                let name = NSString::from_str(name);
                 button.setToolTip(Some(&name));
                 // The "⚙" of the title is tiny, so it is only a fallback.
                 let gear = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    &NSString::from_str("gearshape.fill"),
+                    &NSString::from_str(symbol),
                     Some(&name),
                 );
                 let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, 0.0);
@@ -500,6 +507,7 @@ impl Panel {
             (view.cancel, CANCEL),
             (copy, COPY),
             (view.mute, MUTE),
+            (if view.mute.is_empty() { "" } else { "👎" }, REVIEW),
             (
                 if is_pill && !view.mute.is_empty() {
                     "⚙"
@@ -511,7 +519,7 @@ impl Panel {
         ] {
             if !label.is_empty() {
                 let button = self.button(main, label, tag);
-                let width = if matches!(tag, SETTINGS | QUIT) {
+                let width = if matches!(tag, SETTINGS | QUIT | REVIEW) {
                     GEAR
                 } else {
                     // "Unmute" is a little longer than the others.

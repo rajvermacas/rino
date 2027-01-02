@@ -27,6 +27,15 @@ fn folder() -> Result<PathBuf> {
     Ok(config::data_dir()?.join("recordings"))
 }
 
+/// The sound of one of them, by its name without an ending.
+pub fn read(name: &str) -> Result<Vec<f32>> {
+    let file = fs::read(folder()?.join(format!("{name}.wav")))?;
+    // `audio::wav` puts 44 bytes before the samples.
+    let samples = file.get(44..).context("no sound in the recording")?;
+    let sample = |s: &[u8; 2]| f32::from(i16::from_le_bytes(*s)) / 32768.0;
+    Ok(samples.as_chunks::<2>().0.iter().map(sample).collect())
+}
+
 /// The recordings of a message that are still there, in the order they were spoken.
 pub fn of(message: u64) -> Vec<PathBuf> {
     let Some(files) = folder().ok().and_then(|f| fs::read_dir(f).ok()) else {

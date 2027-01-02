@@ -12,7 +12,8 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSCellImagePosition,
     NSColor, NSFont, NSImage, NSLineBreakMode, NSPopUpButton, NSScrollView, NSTextField, NSView,
-    NSWindow, NSWindowStyleMask, NSWindowWillCloseNotification,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSWindowWillCloseNotification,
 };
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSNotificationCenter, NSPoint, NSRange, NSRect,
@@ -40,7 +41,12 @@ struct Review {
     /// The button that plays each message, if it was recorded.
     players: Vec<Option<Retained<NSButton>>>,
     /// The one that the reason is about.
-    chosen: Option<(usize, bool)>,
+    /// `None` in it until they say whether Rino was right.
+    chosen: Option<(usize, Option<bool>)>,
+    /// Where each message is in the list.
+    places: Vec<NSRect>,
+    /// Marks the chosen one.
+    mark: Retained<NSVisualEffectView>,
     hint: Retained<NSTextField>,
     reason: Retained<NSTextField>,
     problem: Retained<NSPopUpButton>,
@@ -67,6 +73,17 @@ define_class!(
             REVIEW.with_borrow_mut(|review| {
                 if let Some(review) = review {
                     review.choose(tag as usize / 2, tag % 2 == 0);
+                }
+            });
+        }
+
+        // SAFETY: the signature is that of an action method, which only the messages send.
+        #[unsafe(method(select:))]
+        fn select_action(&self, sender: &NSButton) {
+            let tag = sender.tag();
+            REVIEW.with_borrow_mut(|review| {
+                if let Some(review) = review {
+                    review.select(tag as usize);
                 }
             });
         }
@@ -121,6 +138,16 @@ pub fn open(main: MainThreadMarker) {
     });
 }
 
+/// Opens the list at the message that was sent last.
+pub fn open_last(main: MainThreadMarker) {
+    open(main);
+    REVIEW.with_borrow_mut(|review| {
+        if let Some(review) = review {
+            review.select(0);
+        }
+    });
+}
+
 /// Writes what was dictated into the reason, if the user is at it. From any thread but
 /// the main one.
 pub fn take_dictated(text: &str) -> bool {
@@ -129,7 +156,7 @@ pub fn take_dictated(text: &str) -> bool {
         REVIEW.with_borrow(|review| {
             let Some(review) = review
                 .as_ref()
-                .filter(|r| r.chosen.is_some() && r.window.isKeyWindow())
+                .filter(|r| r.reason.isEditable() && r.window.isKeyWindow())
             else {
                 return;
             };
@@ -209,6 +236,9 @@ impl Review {
             problem.setTarget(Some(target.as_ref()));
             problem.setAction(Some(sel!(problem:)));
         }
+        let mark = NSVisualEffectView::new(main);
+        mark.setMaterial(NSVisualEffectMaterial::Selection);
+        mark.setState(NSVisualEffectState::Active);
         if let Some(content) = window.contentView() {
             content.addSubview(&problem);
             content.addSubview(&list);
@@ -223,6 +253,8 @@ impl Review {
             thumbs: Vec::new(),
             players: Vec::new(),
             chosen: None,
+            places: Vec::new(),
+            mark,
             hint,
             reason,
             problem,
@@ -238,6 +270,8 @@ impl Review {
         self.thumbs.clear();
         self.players.clear();
         self.chosen = None;
+        self.places.clear();
+        self.mark.setHidden(true);
         self.write_reason("");
         self.reason.setEditable(false);
         self.show_problem("", false);
@@ -245,7 +279,7 @@ impl Review {
         self.say(if self.messages.is_empty() {
             "Nothing yet. What Rino sends from now on shows up here."
         } else {
-            "Was Rino right about what you said? Answer only if you want to."
+            "Click a message to see what you said about it. 👍 or 👎 if you want to."
         });
 
         let when = NSDateFormatter::new();
@@ -264,6 +298,7 @@ impl Review {
         };
         let height = about.iter().map(tall).sum::<f64>().max(HEIGHT - LIST);
         let rows = NSView::initWithFrame(NSView::alloc(main), rect(0.0, 0.0, WIDTH, height));
+        rows.addSubview(&self.mark);
         let mut y = height - ROW_GAP / 2.0;
         for (i, (message, labels)) in self.messages.iter().zip(&about).enumerate() {
             let top = y;
@@ -274,6 +309,22 @@ impl Review {
                 y -= LINE_GAP;
             }
             y -= ROW_GAP;
+            let place = rect(PAD / 2.0, y + ROW_GAP / 2.0, WIDTH - PAD, top - y);
+            self.places.push(place);
+            // SAFETY: the target implements the action and is kept in `Review`.
+            let row = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str(message.heard.trim()),
+                    Some(self.target.as_ref()),
+                    Some(sel!(select:)),
+                    main,
+                )
+            };
+            // Nothing of it is drawn, but it takes the clicks on the text below it.
+            row.setTransparent(true);
+            row.setTag(i as isize);
+            row.setFrame(place);
+            rows.addSubview(&row);
             let thumbs = [true, false].map(|liked| {
                 // SAFETY: the target implements the action and is kept in `Review`.
                 let thumb = unsafe {
@@ -372,29 +423,48 @@ impl Review {
             return;
         }
         show_opinion(&self.thumbs[index], Some(liked));
-        self.chosen = Some((index, liked));
+        self.show(index, Some(&opinion));
+        self.window.makeFirstResponder(Some(&self.reason));
+        self.write_reason(&opinion.reason);
+    }
+
+    /// Shows what was said about a message, and nothing of any other.
+    fn select(&mut self, index: usize) {
+        if let Some(message) = self.messages.get(index) {
+            let opinion = feedback::opinion(message);
+            self.show(index, opinion.as_ref());
+        }
+    }
+
+    fn show(&mut self, index: usize, opinion: Option<&Opinion>) {
+        self.chosen = Some((index, opinion.map(|o| o.liked)));
+        self.mark.setFrame(self.places[index]);
+        self.mark.setHidden(false);
+        // Ends the typing about the message before, which would stay in the field.
+        self.window.makeFirstResponder(None);
+        self.reason.setEditable(opinion.is_some());
+        self.save.setEnabled(opinion.is_some());
+        self.write_reason(opinion.map_or("", |o| &o.reason));
+        let is_disliked = opinion.is_some_and(|o| !o.liked);
+        self.show_problem(opinion.map_or("", |o| &o.problem), is_disliked);
+        let message = &self.messages[index];
         let start: String = message.heard.trim().chars().take(40).collect();
         let dots = if start.len() < message.heard.trim().len() {
             "…"
         } else {
             ""
         };
-        let ask = if liked {
-            "what was good?"
-        } else {
-            "what went wrong? Choose below, or say it."
+        let ask = match opinion {
+            Some(o) if o.liked => "liked. What was good? (optional)",
+            Some(_) => "disliked. What went wrong? Choose below, or say it. (optional)",
+            None => "no feedback yet. Click 👎 or 👍 to give some.",
         };
-        self.say(&format!("Saved. “{start}{dots}”: {ask} (optional)"));
-        self.reason.setEditable(true);
-        self.show_problem(&opinion.problem, !liked);
-        self.save.setEnabled(true);
-        self.window.makeFirstResponder(Some(&self.reason));
-        self.write_reason(&opinion.reason);
+        self.say(&format!("“{start}{dots}”: {ask}"));
     }
 
     /// Saves the reason and the problem for the chosen message.
     fn save(&self, done: &str) {
-        let Some((index, liked)) = self.chosen else {
+        let Some((index, Some(liked))) = self.chosen else {
             return;
         };
         let chosen = PROBLEMS.get(self.problem.indexOfSelectedItem().max(0) as usize);

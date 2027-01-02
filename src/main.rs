@@ -3,6 +3,7 @@ mod chime;
 mod cohere;
 mod config;
 mod feedback;
+mod finish;
 mod hex;
 mod judge;
 mod loudness;
@@ -49,6 +50,8 @@ struct Cli {
 enum Command {
     /// Listen for the start phrase (the default)
     Run,
+    /// Learn from the labelled recordings how the speaker sounds when they have finished
+    LearnEndings,
     /// Check the installed Hex and its settings
     ProbeHex {
         /// Also record one dictation; say something, then your stop phrase
@@ -112,6 +115,10 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     match command {
+        Command::LearnEndings => {
+            println!("{}", finish::learn_from_recordings()?);
+            Ok(())
+        }
         Command::Run => {
             if !setup::is_app() {
                 require_accessibility()?;

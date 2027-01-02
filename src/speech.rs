@@ -6,6 +6,7 @@ use crate::{
     audio::RATE,
     cohere::OnDemand,
     config::Config,
+    finish::Finish,
     macos::settings,
     phrases, romanize,
     sounds::{Example, Print, Sounds, Told},
@@ -73,11 +74,21 @@ impl Tiny {
     }
 }
 
+/// How finished the speaker sounds at the end, from 0 to 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Voice {
+    pub score: f32,
+    /// Whether that is low for them.
+    pub is_unfinished: bool,
+}
+
 pub struct Recognizer {
     tiny: Mutex<Tiny>,
     cohere: OnDemand,
     /// The speaker's sounds that are no words.
     sounds: Mutex<Sounds>,
+    /// How they sound when they have finished, if Rino has learned that.
+    finish: Option<Finish>,
     /// The phrases that TinyASR favours when audio is unclear.
     expected: Vec<String>,
 }
@@ -97,6 +108,7 @@ impl Recognizer {
             tiny: Mutex::new(Tiny::new(settings::language())?),
             cohere: OnDemand::default(),
             sounds: Mutex::new(Sounds::load()),
+            finish: Finish::load(),
             expected,
         })
     }
@@ -154,9 +166,14 @@ impl Recognizer {
     /// The models often find nothing in a single word. Then they get another try, with
     /// silence around it, and louder too, because a quiet word is easily missed.
     pub fn transcribe(&self, samples: &[f32]) -> Result<String> {
-        let text = self.write(samples)?;
+        Ok(self.hear(samples)?.0)
+    }
+
+    /// The words, and how finished the speaker sounds if Rino can tell.
+    pub fn hear(&self, samples: &[f32]) -> Result<(String, Option<Voice>)> {
+        let (text, voice) = self.write(samples)?;
         if !text.is_empty() || samples.len() >= SHORT {
-            return Ok(text);
+            return Ok((text, voice));
         }
         let silence = [0.0; RATE / 2];
         let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
@@ -165,12 +182,21 @@ impl Recognizer {
         self.write(&[&silence, &louder[..], &silence].concat())
     }
 
-    fn write(&self, samples: &[f32]) -> Result<String> {
+    fn write(&self, samples: &[f32]) -> Result<(String, Option<Voice>)> {
         let tiny = self.tiny()?;
-        match tiny.language {
-            Language::English => self.cohere.transcribe(samples),
-            Language::Hindi => tiny.write(samples, &self.expected),
+        if tiny.language == Language::Hindi {
+            return Ok((tiny.write(samples, &self.expected)?, None));
         }
+        let (text, ending) = self.cohere.transcribe(samples)?;
+        let voice = self.finish.as_ref().and_then(|finish| {
+            let score = finish.score(&ending)?;
+            let is_unfinished = finish.sounds_unfinished(score);
+            Some(Voice {
+                score,
+                is_unfinished,
+            })
+        });
+        Ok((text, voice))
     }
 
     /// TinyASR for the language in the settings, which may have changed.
@@ -203,6 +229,6 @@ mod tests {
         let detector = crate::vad::Silero::new();
         let text = OnDemand::default().transcribe(&[0.0; RATE]);
         assert!(detector.is_ok());
-        assert_eq!(text.unwrap(), "");
+        assert_eq!(text.unwrap().0, "");
     }
 }

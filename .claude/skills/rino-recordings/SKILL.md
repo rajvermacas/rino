@@ -110,6 +110,17 @@ Where the reason and the rules disagree, the reason wins. If it can't be underst
 - **Words are often misheard.** Judge the meaning, not the spelling.
 - Never label from `state`: a model trained on it would learn Rino's own mistakes.
 
+## Training the voice classifier
+
+Only when asked, and after labelling: `target/release/rino learn-endings`. It trains a logistic
+regression on the last second of the voice in every `finished` and `more-to-come` pause without
+a `check`, tests it on messages it hasn't seen, and prints the result. It saves
+`voice-ending.json` beside the recordings only if it is good enough. Restart Rino to use it. To
+go back to Muse alone, delete that file and restart.
+
+Each new recording has its score in `voice`, and `waits_for_voice` if it made Rino wait 5 s
+although Muse said Complete. Compare those with what the speaker did next.
+
 ## Privacy and fair tests
 
 - Never give a model `evidence`, `state`, `fate`, `check` or feedback as input: they tell the

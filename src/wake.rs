@@ -17,7 +17,7 @@ use crate::{
     recordings::{self, Recording},
     router::Chooser,
     run, setup, sound,
-    speech::{Language, Recognizer},
+    speech::{Language, Recognizer, Voice},
     vad::{FRAME, Segmenter, Silero, Utterance},
     writer::{self, Kind, Reading, Scene, State, Step},
 };
@@ -38,6 +38,8 @@ const QUIET_FRAMES: usize = 16;
 /// pause that ends a stretch of speech. Most pauses to think are shorter.
 const DONE_SILENCE: Duration = Duration::from_millis(2000);
 const OPEN_SILENCE: Duration = Duration::from_millis(5000);
+/// Why Rino waits when only the voice says so.
+const VOICE_GOES_ON: &str = "Your voice sounds like there is more to come.";
 /// Answers "hello".
 const CHIME: &str = "/System/Library/Sounds/Glass.aiff";
 /// What the panel says when silence alone sends nothing.
@@ -81,13 +83,13 @@ impl Draft {
     /// Notes that it looked unfinished at this pause, if it did.
     fn note_doubt(&mut self, check: Option<&Check>) {
         let Some(check) = check else { return };
-        let unfinished = |r: &&Reading| matches!(r.state, State::Cut | State::Open);
-        if let Some(reading) = check.reading.as_ref().filter(unfinished) {
+        let state = check.state();
+        if let Some(state @ (State::Cut | State::Open)) = state {
             self.doubts.push(Doubt {
                 pause: check.pause,
                 heard: check.heard.clone(),
-                state: format!("{:?}", reading.state),
-                why: reading.why.clone().unwrap_or_default(),
+                state: format!("{state:?}"),
+                why: check.why(),
             });
         }
     }
@@ -327,6 +329,8 @@ struct Check {
     reading: Option<Reading>,
     /// How long after the pause the LLM answered or failed, in ms.
     answered_after: Option<u64>,
+    /// How finished the speaker sounded, if Rino has learned that.
+    voice: Option<Voice>,
     quiet_since: Instant,
     /// What was said before the pause, if the speaker wants it kept.
     recording: Option<Recording>,
@@ -385,6 +389,7 @@ impl Check {
             task,
             reading: None,
             answered_after: None,
+            voice: None,
             quiet_since,
             recording: None,
         }
@@ -417,6 +422,8 @@ impl Check {
             "only_closing": self.is_only_closing(),
             // Without a state, this tells a failed LLM from one that had no time to answer.
             "answered_after_ms": self.answered_after,
+            "voice": self.voice.map(|v| v.score),
+            "waits_for_voice": self.waits_for_voice(),
             "language": format!("{:?}", settings::language()),
             "version": settings::version(),
             "model": settings::model(),
@@ -494,7 +501,7 @@ impl Check {
             .to_owned();
         };
         let is_empty = reading.message(&self.heard).is_empty();
-        let state = if is_empty { State::Cut } else { reading.state };
+        let state = self.state().filter(|_| !is_empty).unwrap_or(State::Cut);
         let name = state.name();
         match state {
             State::Cut => format!("{name} · go on"),
@@ -506,8 +513,25 @@ impl Check {
         }
     }
 
+    /// Whether only the voice makes Rino wait longer: the words sound finished to the LLM.
+    fn waits_for_voice(&self) -> bool {
+        let reading = self.reading.as_ref();
+        reading.is_some_and(|r| is_held_by_voice(r.kind, r.state, self.voice))
+    }
+
+    /// What the words and the voice say together.
+    fn state(&self) -> Option<State> {
+        if self.waits_for_voice() {
+            return Some(State::Open);
+        }
+        self.reading.as_ref().map(|r| r.state)
+    }
+
     /// Why it isn't sent at once, in the LLM's words. Empty if it is, or if that is unknown.
     fn why(&self) -> String {
+        if self.waits_for_voice() {
+            return VOICE_GOES_ON.to_owned();
+        }
         let reading = self.reading.as_ref();
         let reading = reading.filter(|r| matches!(r.state, State::Cut | State::Open));
         let why = reading.and_then(|r| r.why.as_deref());
@@ -524,7 +548,7 @@ impl Check {
         if reading.message(&self.heard).is_empty() {
             return false;
         }
-        let silence = match reading.state {
+        let silence = match self.state().unwrap_or(reading.state) {
             State::Send => return true,
             State::Cut => return false,
             State::Open => OPEN_SILENCE,
@@ -938,7 +962,7 @@ impl<'a> Listener<'a> {
                         continue;
                     }
                 }
-                let text = recognizer.transcribe(&audio)?;
+                let (text, voice) = recognizer.hear(&audio)?;
                 tracing::info!("level {}", compared(level, usual));
                 tracing::info!("heard {:?} {text:?}", settings::language());
                 if text.is_empty() {
@@ -978,6 +1002,7 @@ impl<'a> Listener<'a> {
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
                         if let Some(check) = &mut check {
+                            check.voice = voice;
                             let message = *draft.began.get_or_insert(check.pause);
                             check.recording = settings::keeps_recordings().then(|| Recording {
                                 message,
@@ -1349,9 +1374,31 @@ impl<'a> Listener<'a> {
     }
 }
 
+/// The voice only makes a finished message wait a bit longer. It can't send anything, stop
+/// "send it now", or hold up a request to Rino.
+fn is_held_by_voice(kind: Kind, state: State, voice: Option<Voice>) -> bool {
+    kind == Kind::Message && state == State::Done && voice.is_some_and(|v| v.is_unfinished)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_voice_only_holds_up_a_finished_message() {
+        let voice = |is_unfinished| {
+            Some(Voice {
+                score: 0.5,
+                is_unfinished,
+            })
+        };
+        assert!(is_held_by_voice(Kind::Message, State::Done, voice(true)));
+        assert!(!is_held_by_voice(Kind::Message, State::Done, voice(false)));
+        assert!(!is_held_by_voice(Kind::Message, State::Done, None));
+        for state in [State::Send, State::Cut, State::Open] {
+            assert!(!is_held_by_voice(Kind::Message, state, voice(true)));
+        }
+    }
 
     #[test]
     fn keeps_what_was_begun_before_a_request() {

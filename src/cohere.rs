@@ -1,7 +1,7 @@
 //! Cohere Transcribe 2 Nano, which writes down English speech that is over.
 //! It takes hundreds of MB, so it is only in memory around the time that somebody speaks.
 
-use crate::{audio::RATE, mel::Features, onnx, sounds::Print};
+use crate::{audio::RATE, finish, mel::Features, onnx, sounds::Print};
 use anyhow::{Context, Result, anyhow};
 use half::f16;
 use ort::{
@@ -57,7 +57,8 @@ impl OnDemand {
         }
     }
 
-    pub fn transcribe(&self, audio: &[f32]) -> Result<String> {
+    /// The words, and how the voice ends, for `Finish`.
+    pub fn transcribe(&self, audio: &[f32]) -> Result<(String, Print)> {
         self.with(|model| model.transcribe(audio))
     }
 
@@ -208,17 +209,19 @@ impl Cohere {
         Ok(model)
     }
 
-    /// The words in 16 kHz mono audio.
-    fn transcribe(&mut self, audio: &[f32]) -> Result<String> {
+    /// The words in 16 kHz mono audio, and how the voice ends.
+    fn transcribe(&mut self, audio: &[f32]) -> Result<(String, Print)> {
         let mut text = String::new();
+        let mut ending = Print::new();
         for piece in pieces(audio) {
-            let words = self.write(piece)?;
+            let words;
+            (words, ending) = self.write(piece)?;
             if !text.is_empty() && !words.is_empty() {
                 text.push(' ');
             }
             text += &words;
         }
-        Ok(text)
+        Ok((text, ending))
     }
 
     /// What the sound is like at each moment, and the shape of that. Nothing if it is too
@@ -241,10 +244,12 @@ impl Cohere {
         Ok(Some((shape.to_vec(), values)))
     }
 
-    fn write(&mut self, audio: &[f32]) -> Result<String> {
+    fn write(&mut self, audio: &[f32]) -> Result<(String, Print)> {
         let Some(encoded) = self.listen(audio)? else {
-            return Ok(String::new());
+            return Ok((String::new(), Print::new()));
         };
+        let size = encoded.0.last().map_or(1, |size| (*size).max(1) as usize);
+        let ending = finish::ending(&encoded.1, size, audio);
         let encoded = Tensor::from_array(encoded)?;
 
         let mut past = Vec::new();
@@ -290,7 +295,7 @@ impl Cohere {
             }
             tokens = vec![token as i64];
         }
-        Ok(String::from_utf8_lossy(&text).trim().into())
+        Ok((String::from_utf8_lossy(&text).trim().into(), ending))
     }
 }
 
@@ -325,9 +330,9 @@ mod tests {
     #[test]
     fn leaves_memory_when_unused_and_comes_back() {
         let model = OnDemand::default();
-        assert_eq!(model.transcribe(&[0.0; RATE]).unwrap(), "");
+        assert_eq!(model.transcribe(&[0.0; RATE]).unwrap().0, "");
         model.drop_when_unused(Duration::ZERO);
         assert!(model.0.lock().unwrap().is_none());
-        assert_eq!(model.transcribe(&[0.0; RATE]).unwrap(), "");
+        assert_eq!(model.transcribe(&[0.0; RATE]).unwrap().0, "");
     }
 }

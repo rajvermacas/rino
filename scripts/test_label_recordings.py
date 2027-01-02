@@ -11,7 +11,7 @@ from label_recordings import label, load_feedback
 
 def pause(at, fate, state, message=1, **more):
     return {"message": message, "pause": at, "fate": fate, "state": state, "after_ms": 2000,
-            "seconds": 1.0, "file": f"{message}-{at}", "text": "a", "heard": "a", "only_closing": False, **more}
+            "seconds": 1.0, "file": f"{message}-{at}", "text": "a", "heard": "a", "language": "English", "only_closing": False, **more}
 
 
 class Labels(unittest.TestCase):

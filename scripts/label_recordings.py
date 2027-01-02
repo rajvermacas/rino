@@ -129,6 +129,7 @@ def label(
                 "meant": meant,
                 "evidence": evidence,
                 "state": pause["state"],
+                "language": pause["language"],
                 "why": pause.get("why"),
                 "fate": pause["fate"],
                 "silence_ms": round(silence) if silence is not None else None,
