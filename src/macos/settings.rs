@@ -12,8 +12,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationWillTerminateNotification, NSBackingStoreType, NSButton, NSColor,
-    NSFont, NSImage, NSMenu, NSMenuItem, NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField,
-    NSVariableStatusItemLength, NSWindow, NSWindowStyleMask,
+    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSMenu, NSMenuItem,
+    NSPopUpButton, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSBundle, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
@@ -28,7 +29,7 @@ use std::{
 };
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 378.0;
+const HEIGHT: f64 = 460.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -61,6 +62,9 @@ static KEY_NAME: OnceLock<String> = OnceLock::new();
 
 /// How loud the speaker was in the newest messages, in dB.
 const VOICE_LEVELS: &str = "VoiceLevels";
+
+/// Whether what is said before each pause is kept.
+const KEEP_RECORDINGS: &str = "KeepRecordings";
 
 /// Whether the button to teach Rino was clicked.
 static TEACH: AtomicBool = AtomicBool::new(false);
@@ -110,6 +114,16 @@ define_class!(
         #[unsafe(method(teach:))]
         fn teach_action(&self, _: Option<&NSObject>) {
             TEACH.store(true, Ordering::Relaxed);
+        }
+
+        // SAFETY: the signature is that of an action method, which only the
+        // checkbox for recordings sends.
+        #[unsafe(method(keepRecordings:))]
+        fn keep_recordings_action(&self, sender: &NSButton) {
+            let keeps = sender.state() == NSControlStateValueOn;
+            NSUserDefaults::standardUserDefaults()
+                .setBool_forKey(keeps, &NSString::from_str(KEEP_RECORDINGS));
+            tracing::info!("{KEEP_RECORDINGS}: {keeps}");
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -299,6 +313,11 @@ pub fn take_wish_to_teach() -> bool {
     TEACH.swap(false, Ordering::Relaxed)
 }
 
+/// Whether to keep what is said before each pause, from any thread. Not by default.
+pub fn keeps_recordings() -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(KEEP_RECORDINGS))
+}
+
 /// How loud the speaker was in the newest messages, the oldest first.
 pub fn voice_levels() -> Vec<f32> {
     let key = NSString::from_str(VOICE_LEVELS);
@@ -442,6 +461,12 @@ impl Settings {
         let inner = WIDTH - PAD * 2.0;
         let key = key_field(main, 78.0);
         let labels = [
+            heading(main, "Your voice", 422.0),
+            small_print(
+                main,
+                "Kept on this Mac only, to learn from your voice when you have finished.",
+                394.0,
+            ),
             heading(main, "Your sounds", 340.0),
             small_print(
                 main,
@@ -502,6 +527,21 @@ impl Settings {
             )
         };
         teach.setFrame(rect(WIDTH - PAD - 120.0, 333.0, 120.0, 32.0));
+        // SAFETY: the target implements the action and is kept in `Settings`.
+        let keep = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Keep my recordings"),
+                Some(target.as_ref()),
+                Some(sel!(keepRecordings:)),
+                main,
+            )
+        };
+        keep.setState(if keeps_recordings() {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        keep.setFrame(rect(WIDTH - PAD - 160.0, 420.0, 160.0, 22.0));
         let version = NSTextField::labelWithString(&NSString::from_str(&version()), main);
         version.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         version.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -512,6 +552,7 @@ impl Settings {
             for label in &labels {
                 content.addSubview(label);
             }
+            content.addSubview(&keep);
             content.addSubview(&teach);
             content.addSubview(&language);
             content.addSubview(&model);

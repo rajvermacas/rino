@@ -13,6 +13,7 @@ use crate::{
         window::{self, Installed},
     },
     phrases::{self, Exact, Wake},
+    recordings::{self, Recording},
     router::Chooser,
     run, setup, sound,
     speech::{Language, Recognizer},
@@ -52,6 +53,8 @@ const MAX_DRAFT_SECONDS: usize = 30 * 60;
 #[derive(Debug, Default, PartialEq)]
 pub struct Draft {
     clips: Vec<Clip>,
+    /// The number of its first pause, which its recordings go by.
+    began: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -63,6 +66,13 @@ struct Clip {
 }
 
 impl Draft {
+    /// Empties it because the speaker doesn't want it, and deletes its recordings.
+    pub fn throw_away(&mut self) {
+        if let Some(message) = std::mem::take(self).began {
+            recordings::forget(message);
+        }
+    }
+
     /// Someone may talk all day without the stop phrase, so only the newest
     /// `max_seconds` of speech are kept. Noise is not.
     fn add(&mut self, clip: Clip, max_seconds: usize) {
@@ -290,6 +300,8 @@ struct Check {
     task: JoinSet<Result<Reading>>,
     reading: Option<Reading>,
     quiet_since: Instant,
+    /// What was said before the pause, if the speaker wants it kept.
+    recording: Option<Recording>,
 }
 
 impl Drop for Check {
@@ -301,6 +313,7 @@ impl Drop for Check {
             "after_ms": now_ms().saturating_sub(self.pause),
         });
         tracing::info!("pause {end}");
+        self.keep_recording();
     }
 }
 
@@ -349,6 +362,33 @@ impl Check {
             task,
             reading: None,
             quiet_since,
+            recording: None,
+        }
+    }
+
+    /// Keeps the speech if it shows whether the speaker had finished.
+    fn keep_recording(&self) {
+        let (Some(recording), Some(fate)) = (&self.recording, self.fate) else {
+            return;
+        };
+        if matches!(
+            fate,
+            Fate::Nothing | Fate::Cleared | Fate::Canceled | Fate::Dropped
+        ) {
+            return;
+        }
+        let about = json!({
+            "message": recording.message,
+            "pause": self.pause,
+            "fate": fate,
+            "after_ms": now_ms().saturating_sub(self.pause),
+            "text": recording.text,
+            "heard": self.heard,
+            "state": self.reading.as_ref().map(|r| format!("{:?}", r.state)),
+            "language": format!("{:?}", settings::language()),
+        });
+        if let Err(e) = recordings::keep(recording, self.pause, &about) {
+            tracing::warn!("couldn't keep a recording: {e:#}");
         }
     }
 
@@ -751,7 +791,7 @@ impl<'a> Listener<'a> {
                 || was_speaking && self.is_hearing_speech();
             match hud::take_click() {
                 Some(Click::Cancel) => {
-                    *draft = Draft::default();
+                    draft.throw_away();
                     end(&mut check, Fate::Cleared);
                     check = None;
                     is_clicked = false;
@@ -846,6 +886,7 @@ impl<'a> Listener<'a> {
                     if phrases::is_abort(&rough, self.config) {
                         tracing::info!("canceled by the rough words");
                         end(&mut check, Fate::Canceled);
+                        draft.throw_away();
                         return Ok(Message::Aborted);
                     }
                     if phrases::strip_mute(&rough) == Some("") {
@@ -875,6 +916,7 @@ impl<'a> Listener<'a> {
                 match ending(&text, self.config) {
                     Ending::Abort => {
                         end(&mut check, Fate::Canceled);
+                        draft.throw_away();
                         return Ok(Message::Aborted);
                     }
                     Ending::Mute(rest) => {
@@ -897,6 +939,14 @@ impl<'a> Listener<'a> {
                         end(&mut check, Fate::WentOn);
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
+                        if let Some(check) = &mut check {
+                            let message = *draft.began.get_or_insert(check.pause);
+                            check.recording = settings::keeps_recordings().then(|| Recording {
+                                message,
+                                audio: audio.clone(),
+                                text: text.clone(),
+                            });
+                        }
                         // The click was for less than this.
                         is_clicked = false;
                         draft.add(clip(text), MAX_DRAFT_SECONDS);

@@ -261,7 +261,7 @@ impl App {
                     () = until_cleared() => {
                         tracing::info!("cleared while muted");
                         chime::play(Chime::Canceled);
-                        *unsent = Draft::default();
+                        unsent.throw_away();
                         hud::muted(String::new());
                     }
                 }
@@ -272,7 +272,7 @@ impl App {
         // Clicked at the same moment as Unmute.
         if hud::take_cancel() {
             tracing::info!("cleared while muted");
-            *unsent = Draft::default();
+            unsent.throw_away();
         }
         tracing::info!("listening again");
     }
