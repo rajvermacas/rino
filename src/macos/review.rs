@@ -10,9 +10,9 @@ use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSCellImagePosition,
-    NSColor, NSFont, NSImage, NSLineBreakMode, NSPopUpButton, NSScrollView, NSTextField, NSView,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSBezelStyle, NSBorderType, NSBox, NSBoxType, NSButton,
+    NSCellImagePosition, NSColor, NSFont, NSImage, NSLineBreakMode, NSPopUpButton, NSScrollView,
+    NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowStyleMask,
     NSWindowWillCloseNotification,
 };
 use objc2_foundation::{
@@ -24,7 +24,9 @@ use std::cell::RefCell;
 const WIDTH: f64 = 600.0;
 const HEIGHT: f64 = 620.0;
 const PAD: f64 = 20.0;
-const ROW_GAP: f64 = 24.0;
+const ROW_GAP: f64 = 32.0;
+/// How much of that is between two outlines.
+const CARD_GAP: f64 = 8.0;
 const LINE_GAP: f64 = 4.0;
 /// How many of the words before a pause are shown where Rino waited.
 const LAST_WORDS: usize = 6;
@@ -43,10 +45,8 @@ struct Review {
     /// The one that the reason is about.
     /// `None` in it until they say whether Rino was right.
     chosen: Option<(usize, Option<bool>)>,
-    /// Where each message is in the list.
-    places: Vec<NSRect>,
-    /// Marks the chosen one.
-    mark: Retained<NSVisualEffectView>,
+    /// The outline around each message in the list.
+    outlines: Vec<Retained<NSBox>>,
     hint: Retained<NSTextField>,
     reason: Retained<NSTextField>,
     problem: Retained<NSPopUpButton>,
@@ -240,9 +240,6 @@ impl Review {
             problem.setTarget(Some(target.as_ref()));
             problem.setAction(Some(sel!(problem:)));
         }
-        let mark = NSVisualEffectView::new(main);
-        mark.setMaterial(NSVisualEffectMaterial::Selection);
-        mark.setState(NSVisualEffectState::Active);
         if let Some(content) = window.contentView() {
             content.addSubview(&problem);
             content.addSubview(&list);
@@ -257,8 +254,7 @@ impl Review {
             thumbs: Vec::new(),
             players: Vec::new(),
             chosen: None,
-            places: Vec::new(),
-            mark,
+            outlines: Vec::new(),
             hint,
             reason,
             problem,
@@ -274,8 +270,7 @@ impl Review {
         self.thumbs.clear();
         self.players.clear();
         self.chosen = None;
-        self.places.clear();
-        self.mark.setHidden(true);
+        self.outlines.clear();
         self.write_reason("");
         self.reason.setEditable(false);
         self.show_problem("", false);
@@ -302,10 +297,16 @@ impl Review {
         };
         let height = about.iter().map(tall).sum::<f64>().max(HEIGHT - LIST);
         let rows = NSView::initWithFrame(NSView::alloc(main), rect(0.0, 0.0, WIDTH, height));
-        rows.addSubview(&self.mark);
         let mut y = height - ROW_GAP / 2.0;
         for (i, (message, labels)) in self.messages.iter().zip(&about).enumerate() {
             let top = y;
+            // First, so that it is behind the text. Its size is known after the text.
+            let outline = NSBox::new(main);
+            outline.setBoxType(NSBoxType::Custom);
+            outline.setTitlePosition(NSTitlePosition::NoTitle);
+            outline.setCornerRadius(10.0);
+            show_chosen(&outline, false);
+            rows.addSubview(&outline);
             for (label, tall) in labels {
                 y -= tall;
                 label.setFrame(rect(PAD, y, room, *tall));
@@ -314,7 +315,11 @@ impl Review {
             }
             y -= ROW_GAP;
             let place = rect(PAD / 2.0, y + ROW_GAP / 2.0, WIDTH - PAD, top - y);
-            self.places.push(place);
+            outline.setFrame(NSRect::new(
+                NSPoint::new(place.origin.x, place.origin.y + CARD_GAP / 2.0),
+                NSSize::new(place.size.width, place.size.height - CARD_GAP),
+            ));
+            self.outlines.push(outline);
             // SAFETY: the target implements the action and is kept in `Review`.
             let row = unsafe {
                 NSButton::buttonWithTitle_target_action(
@@ -442,8 +447,9 @@ impl Review {
 
     fn show(&mut self, index: usize, opinion: Option<&Opinion>) {
         self.chosen = Some((index, opinion.map(|o| o.liked)));
-        self.mark.setFrame(self.places[index]);
-        self.mark.setHidden(false);
+        for (i, outline) in self.outlines.iter().enumerate() {
+            show_chosen(outline, i == index);
+        }
         // Ends the typing about the message before, which would stay in the field.
         self.window.makeFirstResponder(None);
         self.reason.setEditable(opinion.is_some());
@@ -617,6 +623,20 @@ fn show_opinion(thumbs: &[Retained<NSButton>; 2], liked: Option<bool>) {
         let fill = if liked == Some(is_like) { ".fill" } else { "" };
         show_symbol(thumb, &format!("hand.{symbol}{fill}"), name);
     }
+}
+
+/// Draws the outline of a message, filled if it is the chosen one.
+fn show_chosen(outline: &NSBox, is_chosen: bool) {
+    let (border, fill) = if is_chosen {
+        (
+            NSColor::controlAccentColor(),
+            NSColor::unemphasizedSelectedContentBackgroundColor(),
+        )
+    } else {
+        (NSColor::tertiaryLabelColor(), NSColor::clearColor())
+    };
+    outline.setBorderColor(&border);
+    outline.setFillColor(&fill);
 }
 
 /// Gives the button a picture, or its name if macOS has no such picture.
