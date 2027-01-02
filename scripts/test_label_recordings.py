@@ -2,7 +2,11 @@
 
 import unittest
 
-from label_recordings import label
+import json
+import tempfile
+from pathlib import Path
+
+from label_recordings import label, load_feedback
 
 
 def pause(at, fate, state, message=1, **more):
@@ -11,11 +15,11 @@ def pause(at, fate, state, message=1, **more):
 
 
 class Labels(unittest.TestCase):
-    def rows(self, *pauses, decisions=None):
+    def rows(self, *pauses, decisions=None, feedback=()):
         messages = {}
         for p in pauses:
             messages.setdefault(p["message"], []).append(p)
-        return [(r["meant"], r["rino"], bool(r["check"])) for r in label(messages, decisions or {})]
+        return [(r["meant"], r["rino"], bool(r["check"])) for r in label(messages, decisions or {}, feedback)]
 
     def test_going_on_means_more_to_come(self):
         rows = self.rows(pause(1, "went_on", "Cut"), pause(3000, "went_on", None), pause(6000, "sent_by_silence", "Done"))
@@ -51,6 +55,28 @@ class Labels(unittest.TestCase):
     def test_a_message_soon_after_one_was_sent_is_checked(self):
         rows = self.rows(pause(1, "sent_by_silence", "Done"), pause(5000, "sent_by_silence", "Done", message=2))
         self.assertEqual([r[2] for r in rows], [True, False])
+
+    def test_dislike_is_checked_until_a_decision_takes_it_in(self):
+        said = [{"message": 1, "liked": False, "reason": "sent too early"}]
+        pauses = (pause(1, "went_on", "Cut"), pause(3000, "sent_by_silence", "Done"))
+        self.assertEqual([r[2] for r in self.rows(*pauses, feedback=said)], [False, True])
+        decided = {"3000": {"meant": "more-to-come", "because": "they said so"}}
+        self.assertTrue(self.rows(*pauses, feedback=said, decisions=decided)[1][2])
+        decided["3000"]["feedback"] = "sent too early"
+        self.assertEqual(self.rows(*pauses, feedback=said, decisions=decided)[1], ("more-to-come", "false-complete", False))
+
+    def test_like_settles_whether_it_was_sent_too_early(self):
+        said = [{"message": 1, "liked": True, "reason": ""}]
+        rows = self.rows(pause(1, "sent_by_silence", "Done"), pause(5000, "sent_by_silence", "Done", message=2), feedback=said)
+        self.assertEqual(rows[0], ("finished", "correct", False))
+
+    def test_the_newest_feedback_on_a_message_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "feedback.jsonl"
+            self.assertEqual(load_feedback(path), [])
+            lines = [{"sent_at": 5, "liked": False, "reason": ""}, {"sent_at": 5, "liked": False, "reason": "wrong box"}]
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            self.assertEqual(load_feedback(path), lines[1:])
 
 
 if __name__ == "__main__":

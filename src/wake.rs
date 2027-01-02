@@ -4,6 +4,7 @@ use crate::{
     audio::{Mic, RATE},
     chime::{self, Chime},
     config::Config,
+    feedback::now_ms,
     hex::Hex,
     loudness::Usual,
     macos::{
@@ -23,7 +24,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use serde_json::json;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::{process::Command, task::JoinSet};
 
 /// Speech this long is checked before it ends. Without the start phrase the
@@ -66,6 +67,11 @@ struct Clip {
 }
 
 impl Draft {
+    /// The number that its recordings go by, if it has any pause.
+    pub fn number(&self) -> Option<u64> {
+        self.began
+    }
+
     /// Empties it because the speaker doesn't want it, and deletes its recordings.
     pub fn throw_away(&mut self) {
         if let Some(message) = std::mem::take(self).began {
@@ -317,11 +323,6 @@ impl Drop for Check {
         tracing::info!("pause {end}");
         self.keep_recording();
     }
-}
-
-fn now_ms() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Notes what became of the message at the last pause, if there was one.

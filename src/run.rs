@@ -4,6 +4,7 @@ use crate::{
     audio,
     chime::{self, Chime},
     config::{self, Config},
+    feedback::{self, Sent},
     hex::{Dictation, Hex},
     judge::Judge,
     loudness::Usual,
@@ -11,7 +12,7 @@ use crate::{
         ax::{self, Focus, Target},
         hud::{self, Click, View},
         inject::{self, Outcome},
-        settings, window,
+        review, settings, window,
     },
     phrases::{self, Pin, Wake},
     pin, router,
@@ -414,6 +415,18 @@ impl App {
             return Ok(None);
         };
         tracing::info!("message {:?}", message.text);
+        let dictated = message.exact.as_ref().map_or(&message.text, |e| &e.text);
+        if review::take_dictated(dictated) {
+            tracing::info!("written into the feedback");
+            self.step(Event::TargetsReady)?;
+            self.step(Event::Approved)?;
+            return Ok(None);
+        }
+        let number = draft.as_ref().and_then(|(d, _)| d.number());
+        let heard = match &draft {
+            Some((draft, _)) => draft.text(""),
+            None => message.text.clone(),
+        };
         hud::take_click();
         hud::show(View {
             status: "Sending…".into(),
@@ -609,6 +622,19 @@ impl App {
         let window = target.window.clone();
         let input = target.input.clone();
         paste(&self.config, target, &text, true)?;
+        feedback::sent(&Sent {
+            message: number,
+            at: feedback::now_ms(),
+            heard,
+            text: text.clone(),
+            app: target.info.app_name.clone(),
+            window: target.info.window_title.clone(),
+            text_box: target.info.ax_label_or_placeholder.clone(),
+            place_because: decision.map_or("chosen by the user".into(), |d| d.reason),
+            version: settings::version(),
+            model: settings::model().to_string(),
+            effort: settings::effort().to_string(),
+        });
         if let Some(input) = input {
             self.last_boxes.retain(|(w, _)| *w != window);
             self.last_boxes.push((window.clone(), input));

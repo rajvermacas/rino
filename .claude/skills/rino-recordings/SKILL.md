@@ -1,6 +1,6 @@
 ---
 name: rino-recordings
-description: Turn Rino's saved recordings into a correctly labelled dataset of finished and unfinished pauses. Works out what the speaker meant at each pause, what Rino did, and for which prompt. Use when asked to check, audit or label Rino's recordings, count the pauses collected, find where Rino misjudged Complete or Incomplete, or prepare data to train or test a finished/unfinished model.
+description: Turn Rino's saved recordings into a correctly labelled dataset of finished and unfinished pauses. Works out what the speaker meant at each pause, what Rino did, and for which prompt. Use when asked to check, audit or label Rino's recordings, count the pauses collected, find where Rino misjudged Complete or Incomplete, or prepare data to train or test a finished/unfinished model. Also use it to go through the feedback (likes, dislikes and reasons) given on sent messages.
 ---
 
 # Label Rino's recordings
@@ -8,11 +8,15 @@ description: Turn Rino's saved recordings into a correctly labelled dataset of f
 One question only: **at this pause, had the speaker finished, or was there more to come?**
 For each pause, find three things:
 
-1. **Expected**: what the speaker meant. It shows in what they did next, never in Rino's state.
+1. **Expected**: what the speaker meant. Their own feedback says it best. Without any, it
+   shows in what they did next, never in Rino's state.
 2. **Observed**: what Rino decided (`state`, `why`) and what happened (`fate`).
 3. **Prompt**: what had been said by then (`heard`).
 
 The gap between 1 and 2 is Rino's mistake. 1 is the training label.
+
+Most messages have no feedback. Label those by the rules below, as if the feature did not
+exist: no feedback is no sign that Rino was right.
 
 ## Steps
 
@@ -23,12 +27,39 @@ Run from the Rino repository root.
 3. Save each decision in `~/Library/Application Support/rino/recordings-decisions.json`:
    `{"<pause>": {"meant": "finished", "because": "then only closing words"}}`.
    `meant` is `finished`, `more-to-come`, `command` or `unsure`. Keep what is already there.
+   For a disliked message, add `"feedback": "<their reason, word for word>"` and `"problem"`
+   (see below). Until then, it stays in the list to check.
 4. Run it again until only the pauses that need the speaker are left. Mark those `unsure`
    and ask them, quoting the words and what came next. Their answer wins over every rule.
 5. Before any training, read every label in its message, not only the flagged ones.
-6. Report the counts, the mistakes with their evidence, and what stays unsure.
+6. Report the counts, the feedback by `problem`, the mistakes with their evidence, and what stays unsure.
 
 It writes `recordings-labels.json` (the dataset) and `recordings-audit.md` (to read) beside it.
+
+## Feedback
+
+The speaker gives it only if they want to: Settings, **Show messages…**, lists the last 50
+messages with a thumb up and a thumb down, and an optional reason for either.
+`feedback.jsonl`, beside `recordings/`, has a line per click; the newest one with the same
+`sent_at` counts. (`sent.jsonl` is only that list, with no opinions.) `message` is that of the recordings, or null if there are none.
+It holds `liked`, `reason`, `heard` (what was said), `sent` (what Rino typed), and where it
+went: `app`, `window`, `text_box`, `place_because`.
+
+- **Liked**: unless the reason says otherwise, the last pause was finished, and the place and the text were right. It says
+  nothing about the earlier pauses, so a false Incomplete before it still counts.
+- **Disliked**: read the reason, and decide which `problem` it is. Only the first changes labels:
+
+| `problem` | The reason says | Do |
+|---|---|---|
+| `timing` | sent too early | last pause: `more-to-come` |
+| `timing` | waited too long, or only sent once told to | the pause where they had finished: `finished` |
+| `place` | went to the wrong app, window or section | keep the label; an example for choosing the place |
+| `text` | words changed, lost or misheard | keep the label; an example for the text |
+| `other` | anything else, or no reason | keep the label by the rules; ask if it matters |
+
+`place` and `text` are other problems than finished or unfinished: never mix them into that
+training set. Report them in a list of their own, with expected, observed and prompt.
+Where the reason and the rules disagree, the reason wins. If it can't be understood, ask.
 
 ## Fields of a recording
 
@@ -76,7 +107,13 @@ It writes `recordings-labels.json` (the dataset) and `recordings-audit.md` (to r
 
 ## Privacy and fair tests
 
-- Everything stays on this Mac. Never commit recordings, labels, decisions or quotes from
+- Never give a model `evidence`, `state`, `fate`, `check` or feedback as input: they tell the
+  answer. Only what is known at the pause may go in.
+- The silence at the end of a WAV differs between finished and unfinished ones, as Rino, not
+  the speaker, decides where it is cut. Cut each at the end of the voice first, and check
+  that silence or loudness alone can't tell the two apart.
+
+- Everything stays on this Mac. Never commit recordings, labels, decisions, feedback or quotes from
   them: this repository is public. Ask before any upload.
 - Cleared and cancelled messages are not kept, so nothing can be learned from them.
 - Keep all pauses of a message together, and test on later days than those trained on.

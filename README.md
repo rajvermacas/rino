@@ -20,6 +20,11 @@ nothing else. Control-Option-M does the same from any app. Text not yet sent
 stays, and **Clear** deletes it, also while muted. You hear the same low sound for muting, unmuting, clearing and
 canceling; the bright one means that your message was sent.
 
+Settings, **Show messages…**, lists the last 50 messages that Rino sent and where they went. If
+you want to, like or dislike one and say why; Rino never asks. You can also dictate the reason.
+The list and your answers stay on this Mac, in `sent.jsonl` and `feedback.jsonl` in
+`~/Library/Application Support/rino`.
+
 Any other closing remark works too, such as "that's everything from my side" or "bhej do".
 The LLM that reads your message notices it and leaves it out. It judges by what you mean,
 not by the marks that speech recognition adds. Without the LLM, Rino only knows the

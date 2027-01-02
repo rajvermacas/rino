@@ -1,6 +1,6 @@
 //! The menu bar icon and the settings window, where the API key goes.
 
-use super::{hud, inject};
+use super::{hud, inject, review};
 use crate::{setup, speech::Language};
 use anyhow::anyhow;
 use dispatch2::DispatchQueue;
@@ -29,7 +29,7 @@ use std::{
 };
 
 const WIDTH: f64 = 440.0;
-const HEIGHT: f64 = 460.0;
+const HEIGHT: f64 = 542.0;
 const PAD: f64 = 20.0;
 
 /// Where macOS keeps the choice, and what can be chosen.
@@ -114,6 +114,12 @@ define_class!(
         #[unsafe(method(teach:))]
         fn teach_action(&self, _: Option<&NSObject>) {
             TEACH.store(true, Ordering::Relaxed);
+        }
+
+        // SAFETY: the signature is that of an action method.
+        #[unsafe(method(review:))]
+        fn review_action(&self, _: Option<&NSObject>) {
+            review::open(self.mtm());
         }
 
         // SAFETY: the signature is that of an action method, which only the
@@ -461,6 +467,12 @@ impl Settings {
         let inner = WIDTH - PAD * 2.0;
         let key = key_field(main, 78.0);
         let labels = [
+            heading(main, "Your messages", 504.0),
+            small_print(
+                main,
+                "What Rino sent lately. Say what you liked or not, if you want to.",
+                476.0,
+            ),
             heading(main, "Your voice", 422.0),
             small_print(
                 main,
@@ -528,6 +540,16 @@ impl Settings {
         };
         teach.setFrame(rect(WIDTH - PAD - 120.0, 333.0, 120.0, 32.0));
         // SAFETY: the target implements the action and is kept in `Settings`.
+        let messages = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Show messages…"),
+                Some(target.as_ref()),
+                Some(sel!(review:)),
+                main,
+            )
+        };
+        messages.setFrame(rect(WIDTH - PAD - 140.0, 497.0, 140.0, 32.0));
+        // SAFETY: the target implements the action and is kept in `Settings`.
         let keep = unsafe {
             NSButton::checkboxWithTitle_target_action(
                 &NSString::from_str("Keep my recordings"),
@@ -552,6 +574,7 @@ impl Settings {
             for label in &labels {
                 content.addSubview(label);
             }
+            content.addSubview(&messages);
             content.addSubview(&keep);
             content.addSubview(&teach);
             content.addSubview(&language);

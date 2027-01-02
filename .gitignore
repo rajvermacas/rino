@@ -9,3 +9,4 @@
 /eval/gold.jsonl
 /eval/suites/log_*.jsonl
 /models
+__pycache__/

@@ -2,6 +2,7 @@ mod audio;
 mod chime;
 mod cohere;
 mod config;
+mod feedback;
 mod hex;
 mod judge;
 mod loudness;

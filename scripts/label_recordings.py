@@ -2,7 +2,8 @@
 """Labels the pauses that Rino recorded: what the speaker meant, and what Rino did.
 
 It proposes labels by rule, and lists the pauses that someone has to read. Their answers
-stay in recordings-decisions.json. All files are private and stay next to the recordings.
+stay in recordings-decisions.json. What the speaker said about a message in Rino's
+settings (feedback.jsonl) comes first, and nothing changes where there is none. All files are private and stay next to the recordings.
 How to decide is in .claude/skills/rino-recordings/SKILL.md.
 """
 
@@ -33,6 +34,17 @@ def load(folder: Path) -> dict[int, list[dict]]:
     for pauses in messages.values():
         pauses.sort(key=lambda p: p["pause"])
     return dict(sorted(messages.items()))
+
+
+def load_feedback(path: Path) -> list[dict]:
+    """The newest feedback on each message, in the order of sending."""
+    newest = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            if line.strip():
+                said = json.loads(line)
+                newest[said["sent_at"]] = said
+    return [newest[at] for at in sorted(newest)]
 
 
 def ends_with_an_order(pause: dict) -> bool:
@@ -75,11 +87,14 @@ def verdict(meant: str, state: str | None) -> str:
     return "false-incomplete" if meant == "finished" else "false-complete"
 
 
-def label(messages: dict[int, list[dict]], decisions: dict[str, dict]) -> list[dict]:
+def label(
+    messages: dict[int, list[dict]], decisions: dict[str, dict], feedback: list[dict] = ()
+) -> list[dict]:
     rows, sent_at = [], None
+    said_about = {f["message"]: f for f in feedback if f["message"]}
     for message, pauses in messages.items():
         begun = pauses[0]["pause"] - pauses[0]["seconds"] * 1000
-        if rows and sent_at and begun - sent_at < SOON_MS and not rows[-1]["decided"]:
+        if rows and sent_at and begun - sent_at < SOON_MS and not rows[-1]["decided"] and rows[-1]["liked"] is None:
             soon = "the next message began soon after: was this sent too early?"
             rows[-1]["check"] = rows[-1]["check"] or soon
         for i, pause in enumerate(pauses):
@@ -94,6 +109,10 @@ def label(messages: dict[int, list[dict]], decisions: dict[str, dict]) -> list[d
                 meant, evidence, check = decision["meant"], decision["because"], ""
                 if meant not in MEANT:
                     raise SystemExit(f"{pause['pause']}: meant must be one of {MEANT}")
+            # It was given about the whole message, once it was sent.
+            said = said_about.get(message) if after is None else None
+            if said and not said["liked"] and (decision or {}).get("feedback") != said["reason"]:
+                check = f"DISLIKED: {said['reason'] or 'no reason given'}"
             silence = pause["after_ms"] - after["seconds"] * 1000 if after else None
             rows.append({
                 "file": pause["file"],
@@ -108,6 +127,8 @@ def label(messages: dict[int, list[dict]], decisions: dict[str, dict]) -> list[d
                 "fate": pause["fate"],
                 "silence_ms": round(silence) if silence is not None else None,
                 "rino": verdict(meant, pause["state"]),
+                "liked": said["liked"] if said else None,
+                "reason": said["reason"] if said else None,
                 "check": check,
                 "decided": bool(decision),
             })
@@ -140,7 +161,8 @@ def main() -> None:
     messages = load(args.data / "recordings")
     saved = args.data / "recordings-decisions.json"
     decisions = json.loads(saved.read_text()) if saved.exists() else {}
-    rows = label(messages, decisions)
+    feedback = load_feedback(args.data / "feedback.jsonl")
+    rows = label(messages, decisions, feedback)
     write_private(args.data / "recordings-labels.json", json.dumps(rows, indent=1, ensure_ascii=False))
     write_private(args.data / "recordings-audit.md", audit(rows))
     print(f"{len(rows)} pauses in {len(messages)} messages")
@@ -148,8 +170,15 @@ def main() -> None:
         print(f"{name}:", dict(collections.Counter(r[name] for r in rows).most_common()))
     usable = [r for r in rows if r["meant"] in MEANT[:2] and not r["check"]]
     print("ready to train on:", dict(collections.Counter(r["meant"] for r in usable)))
+    disliked = [f for f in feedback if not f["liked"]]
+    print(f"feedback: {len(feedback) - len(disliked)} liked, {len(disliked)} disliked")
     print("to check:", sum(bool(r["check"]) for r in rows))
     if args.review:
+        for f in (f for f in feedback if not f["liked"] or f["reason"]):
+            place = " / ".join(p for p in (f["app"], f["window"], f["text_box"]) if p)
+            print(f"\n{'LIKED' if f['liked'] else 'DISLIKED'}, message {f['message']}: {f['reason'] or 'no reason given'}")
+            print(f"  said: {f['heard'][-400:]}\n  sent: {f['sent'][-400:]}")
+            print(f"  to:   {place} ({f['place_because']})")
         for i, r in enumerate(rows):
             if r["check"]:
                 print(f"\n{r['pause']} | {r['check']}\n  Rino: {r['state']} ({r['why']}), {r['fate']}; proposed: {r['meant']}")
