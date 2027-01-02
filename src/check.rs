@@ -61,6 +61,17 @@ pub enum Fate {
     Dropped,
 }
 
+/// What a click on Send does.
+#[derive(Debug, PartialEq)]
+pub enum Clicked {
+    /// Sends the message.
+    Send,
+    /// Takes the note.
+    Note,
+    /// Has the LLM read all of it first, because it may go on with a note.
+    Read,
+}
+
 /// The LLM's view of the message at a pause.
 pub struct Check {
     /// Stands for this pause in the log: when it was, in ms.
@@ -78,6 +89,10 @@ pub struct Check {
     pub reading: Option<Reading>,
     /// Why Notes didn't take the note. It then waits for Send.
     pub problem: Option<String>,
+    /// The note that was waiting when the speaker went on, with all that was said until then.
+    pub earlier: Option<(String, Reading)>,
+    /// What was said after that note, if it wasn't a part of it. It is read by itself then.
+    pub rest: Option<String>,
     /// How long after the pause the LLM answered or failed, in ms.
     answered_after: Option<u64>,
     /// How finished the speaker sounded, if Rino has learned that.
@@ -140,6 +155,8 @@ impl Check {
             task,
             reading: None,
             problem: None,
+            earlier: None,
+            rest: None,
             answered_after: None,
             voice: None,
             quiet_since,
@@ -202,20 +219,72 @@ impl Check {
                 tracing::info!("{reading:?} after {:?}", self.quiet_since.elapsed());
                 // A note may be asked for after the words to note.
                 let may_be_said = matches!(reading.kind, Kind::Message | Kind::Note);
+                if !may_be_said && self.put_note_first() {
+                    return true;
+                }
                 if !may_be_said && !self.may_ask {
                     reading.make_message();
                 }
                 self.reading = Some(reading);
+                return true;
             }
             Ok(Err(e)) => tracing::warn!("only a closing remark sends this: {e:#}"),
             Err(e) => tracing::warn!("only a closing remark sends this: {e}"),
         }
+        if self.earlier.is_some() {
+            // It may be a note, so it isn't sent as a message.
+            self.problem = Some("The LLM didn't answer. Press Send to try again.".into());
+        }
         true
+    }
+
+    /// Goes back to the note that was waiting before a request, and leaves the request for
+    /// afterwards. Whether there was such a note.
+    fn put_note_first(&mut self) -> bool {
+        let Some((heard, mut note)) = self.earlier.take() else {
+            return false;
+        };
+        let rest = self.heard.strip_prefix(&heard).map(str::trim);
+        let Some(rest) = rest.filter(|_| !note.message(&heard).is_empty()) else {
+            return false;
+        };
+        self.rest = Some(rest.to_owned());
+        // The speaker is done with it.
+        note.state = State::Send;
+        self.heard = heard;
+        self.reading = Some(note);
+        true
+    }
+
+    /// The note that the speaker may be going on with, with all that was said for it.
+    pub fn note(&self) -> Option<(String, Reading)> {
+        match &self.reading {
+            Some(reading) if reading.kind == Kind::Note => {
+                Some((self.heard.clone(), reading.clone()))
+            }
+            Some(_) => None,
+            None => self.earlier.clone(),
+        }
+    }
+
+    /// What a click on Send does once `said` is all that was said.
+    pub fn clicked(&self, said: &str) -> Clicked {
+        let is_all = self.heard == said;
+        let is_asked = !self.task.is_empty();
+        match self.note() {
+            Some(_) if is_all && self.is_note() => Clicked::Note,
+            Some(_) if !is_all || !is_asked => Clicked::Read,
+            _ => Clicked::Send,
+        }
     }
 
     /// Whether what comes next may still make a request of it.
     pub fn is_undecided(&self) -> bool {
-        let is_cut = |r: &Reading| r.state == State::Cut || r.kind == Kind::Note;
+        // A note with words in it is taken before any request.
+        let is_cut = |r: &Reading| match r.kind {
+            Kind::Note => r.message(&self.heard).is_empty(),
+            _ => r.state == State::Cut,
+        };
         self.may_ask && self.reading.as_ref().is_none_or(is_cut)
     }
 
@@ -246,12 +315,18 @@ impl Check {
 
     /// Whether the LLM is done with it and there is something to send.
     pub fn is_sendable(&self) -> bool {
+        if self.problem.is_some() {
+            return false;
+        }
         let message = self.reading.as_ref().map(|r| r.message(&self.heard));
         self.task.is_empty() && message.is_none_or(|m| !m.is_empty())
     }
 
     /// What becomes of it if the speaker stays silent, for the panel.
     pub fn status(&self) -> String {
+        if self.problem.is_some() {
+            return "Not noted".to_owned();
+        }
         let Some(reading) = &self.reading else {
             let is_asked = !self.task.is_empty();
             return if is_asked {
@@ -261,9 +336,6 @@ impl Check {
             }
             .to_owned();
         };
-        if self.problem.is_some() {
-            return "Not noted".to_owned();
-        }
         let is_empty = reading.message(&self.heard).is_empty();
         let state = self.state().filter(|_| !is_empty).unwrap_or(State::Cut);
         let name = state.name();
@@ -312,6 +384,9 @@ impl Check {
 
     /// Whether to send the message now.
     pub fn is_due(&self) -> bool {
+        if self.problem.is_some() {
+            return false;
+        }
         let Some(reading) = &self.reading else {
             let is_message = self.ended.as_ref().is_some_and(|m| !m.is_empty());
             return self.task.is_empty() && is_message;
@@ -319,7 +394,7 @@ impl Check {
         // Only words for Rino so far, such as "send this to the terminal". A request to note
         // nothing gets an answer.
         let is_empty = !self.is_note() && reading.message(&self.heard).is_empty();
-        if is_empty || self.problem.is_some() {
+        if is_empty {
             return false;
         }
         let silence = match self.state().unwrap_or(reading.state) {
@@ -394,6 +469,8 @@ mod tests {
             task: JoinSet::new(),
             reading: Some(serde_json::from_value(answer).unwrap()),
             problem: None,
+            earlier: None,
+            rest: None,
             answered_after: None,
             voice: None,
             quiet_since: Instant::now() - Duration::from_secs(seconds),
@@ -437,5 +514,69 @@ mod tests {
             }
             assert_eq!(check.reading.as_ref().unwrap().kind, expected);
         }
+    }
+
+    fn milk() -> Check {
+        let answer = json!({"kind": "note", "state": "done", "text": "Milk is out.",
+            "leave_out": ["Make a note that"]});
+        check("Make a note that milk is out.", answer, 0)
+    }
+
+    /// What is said after `milk` was read, with the LLM's answer, or none if it fails.
+    async fn after_milk(more: &str, answer: Option<serde_json::Value>) -> Check {
+        let before = milk();
+        let heard = format!("{} {more}", before.heard);
+        let mut check = check(&heard, json!({"kind": "message", "state": "done"}), 9);
+        check.reading = None;
+        check.may_ask = before.is_undecided();
+        check.earlier = before.note();
+        check.task.spawn(async move {
+            let answer = answer.ok_or_else(|| anyhow::anyhow!("no answer"))?;
+            Ok(serde_json::from_value(answer)?)
+        });
+        assert_eq!(check.clicked(&heard), Clicked::Send, "it is being read");
+        while !check.poll() {
+            tokio::task::yield_now().await;
+        }
+        check
+    }
+
+    #[tokio::test]
+    async fn a_note_is_taken_before_the_request_after_it() {
+        for kind in ["open", "steps", "escape"] {
+            let answer = json!({"kind": kind, "state": "done"});
+            let check = after_milk("Open Safari.", Some(answer)).await;
+            assert!(check.is_note() && check.is_due() && !check.is_request());
+            let (heard, note) = check.note().unwrap();
+            assert_eq!(note.message(&heard), "Milk is out.");
+            assert_eq!(check.rest.as_deref(), Some("Open Safari."));
+        }
+        // Nothing to lose, so what comes next may be anything.
+        let empty = json!({"kind": "note", "state": "cut", "leave_out": ["Make a note"]});
+        let mut empty = check("Make a note.", empty, 0);
+        empty.may_ask = true;
+        assert!(empty.is_undecided());
+        let mut milk = milk();
+        milk.may_ask = true;
+        assert!(!milk.is_undecided());
+    }
+
+    #[tokio::test]
+    async fn send_reads_again_what_may_be_a_note() {
+        let mut milk = milk();
+        assert_eq!(milk.clicked("Make a note that milk is out."), Clicked::Note);
+        let more = "Make a note that milk is out. And bread.";
+        assert_eq!(milk.clicked(more), Clicked::Read);
+        milk.problem = Some("Notes didn't take it.".into());
+        assert_eq!(milk.clicked(more), Clicked::Read);
+        // If the LLM fails then, it isn't sent as a message, and Send asks again.
+        let failed = after_milk("And bread.", None).await;
+        assert!(!failed.is_due() && !failed.is_sendable());
+        assert_eq!(failed.status(), "Not noted");
+        assert_eq!(failed.clicked(more), Clicked::Read);
+        // It turned out to be a message, which goes out at once.
+        let answer = json!({"kind": "message", "state": "done"});
+        let message = after_milk("And bread.", Some(answer)).await;
+        assert_eq!(message.clicked(more), Clicked::Send);
     }
 }

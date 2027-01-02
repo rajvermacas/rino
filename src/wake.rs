@@ -2,7 +2,7 @@
 
 use crate::{
     audio::{Mic, RATE},
-    check::{BY_REMARK, Check, Fate, end, scene},
+    check::{BY_REMARK, Check, Clicked, Fate, end, scene},
     chime::{self, Chime},
     config::Config,
     feedback::Pause,
@@ -182,6 +182,16 @@ async fn settle(before: Option<String>) {
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
+}
+
+/// What is left of a request that was stopped. The words of a note stay, because Notes may
+/// not have them.
+fn stopped(kind: Kind) -> Outcome {
+    if kind != Kind::Note {
+        return Outcome::Done;
+    }
+    let why = "Stopped. Look whether Notes has it, then press Send to try again, or Clear.";
+    Outcome::NotNoted(why.into())
 }
 
 /// Ends once the speaker clicks Stop.
@@ -572,9 +582,28 @@ impl<'a> Listener<'a> {
                     let said = draft.text("");
                     // A click after more was said is no remark on the last pause.
                     let of_all = check.as_ref().is_some_and(|c| c.heard == said);
-                    if of_all && check.as_ref().is_some_and(Check::is_note) {
-                        is_clicked = true;
-                        continue;
+                    match check.as_mut().map(|c| (c.clicked(&said), c)) {
+                        Some((Clicked::Note, note)) => {
+                            note.problem = None;
+                            is_clicked = true;
+                            continue;
+                        }
+                        Some((Clicked::Read, before)) => {
+                            // What is being said is in the draft already.
+                            self.segmenter.ignore_current();
+                            let note = before.note();
+                            draft.note_pause(Some(before));
+                            before.end(Fate::WentOn);
+                            let now = Instant::now();
+                            check = start_check(said, started_in.as_ref(), now, false);
+                            if let Some(check) = &mut check {
+                                check.earlier = note;
+                            }
+                            is_clicked = true;
+                            show("Understanding…".into(), false, draft.text(""));
+                            continue;
+                        }
+                        _ => {}
                     }
                     let fate = if of_all {
                         Fate::SentByClick
@@ -696,12 +725,14 @@ impl<'a> Listener<'a> {
                         is_doubtful = draft.clips.is_empty() && self.segmenter.is_brief();
                         let may_ask = draft.clips.is_empty()
                             || check.as_ref().is_some_and(Check::is_undecided);
+                        let note = check.as_ref().and_then(Check::note);
                         draft.note_pause(check.as_ref());
                         end(&mut check, Fate::WentOn);
                         check =
                             start_check(heard.clone(), started_in.as_ref(), quiet_since, may_ask);
                         if let Some(check) = &mut check {
                             check.voice = voice;
+                            check.earlier = note;
                             let message = *draft.began.get_or_insert(check.pause);
                             check.recording = settings::keeps_recordings().then(|| Recording {
                                 message,
@@ -729,6 +760,8 @@ impl<'a> Listener<'a> {
                 next_refresh = Instant::now() + REFRESH.max(started.elapsed() * 4);
             } else if let Some(now) = check.as_mut().filter(|_| !is_speaking) {
                 let is_read = now.poll();
+                // The next click is a new try.
+                is_clicked &= now.problem.is_none();
                 let is_due = is_clicked || now.is_due() && !is_doubtful;
                 if is_read && now.is_request() || now.is_note() && is_due {
                     let started = Instant::now();
@@ -752,6 +785,12 @@ impl<'a> Listener<'a> {
                         continue;
                     }
                     let begun = now.reading.as_ref().and_then(Reading::begun);
+                    // What was said after a note may be a request of its own.
+                    let may_ask = now.rest.is_some() && begun.is_none();
+                    let outcome = match now.rest.take() {
+                        Some(rest) => Outcome::Rest(rest),
+                        None => outcome,
+                    };
                     let rest = left_to_say(&outcome, begun);
                     let is_note = now.is_note();
                     *draft = Draft::default();
@@ -783,7 +822,7 @@ impl<'a> Listener<'a> {
                         draft.add(clip, MAX_DRAFT_SECONDS);
                         // A begun message waits for the speaker to go on.
                         if is_ready {
-                            check = start_check(rest, started_in.as_ref(), Instant::now(), false);
+                            check = start_check(rest, started_in.as_ref(), Instant::now(), may_ask);
                         }
                         show(BY_REMARK.into(), false, draft.text(""));
                     }
@@ -841,9 +880,10 @@ impl<'a> Listener<'a> {
             biased;
             () = stop_click() => {
                 tracing::info!("stopped by click");
-                return Outcome::Done;
+                return stopped(reading.kind);
             }
-            outcome = self.act(window, &check.heard, reading, &check.targets, false) => outcome,
+            // What was said after a note may need the window that is in front now.
+            outcome = self.act(window, &check.heard, reading, &check.targets, check.rest.is_some()) => outcome,
         };
         match outcome {
             Outcome::Opened => Outcome::Done,
@@ -1113,6 +1153,12 @@ mod tests {
         assert_eq!(left_to_say(&rest, None).as_deref(), Some("Check the logs."));
         assert_eq!(left_to_say(&Outcome::Done, begun).as_deref(), begun);
         assert_eq!(left_to_say(&Outcome::Done, None), None);
+    }
+
+    #[test]
+    fn a_stopped_note_is_not_lost() {
+        assert!(matches!(stopped(Kind::Note), Outcome::NotNoted(_)));
+        assert_eq!(stopped(Kind::Open), Outcome::Done);
     }
 
     #[test]

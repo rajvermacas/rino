@@ -117,7 +117,7 @@ pub struct Scene {
 }
 
 /// What a message looks like at a pause.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Reading {
     #[serde(default)]
     pub kind: Kind,
@@ -220,14 +220,17 @@ impl Reading {
     /// What to type or note for `said`: the tidied text, or the speaker's own words if there
     /// is none or it can't be just that. Empty if all of it was for Rino.
     pub fn message(&self, said: &str) -> String {
-        let own = self.own_words(said);
+        let own = self.own_words(said, " ");
         let tidied = self.text.as_deref().map_or("", str::trim);
         if self.kind == Kind::Note && tidied.contains(char::is_alphanumeric) {
             // With what stays a message, it has to be all that was said.
             let all = format!("{tidied} {}", self.begun().unwrap_or_default());
-            if is_tidied(&own, all.trim()) || is_tidied(said, all.trim()) {
+            let fits = is_tidied(&own, all.trim()) || is_tidied(said, all.trim());
+            if fits && !is_missing(&self.own_words(said, ". "), &all) {
                 return tidied.to_owned();
             }
+            tracing::warn!("noting the speaker's words, not {tidied:?}");
+            return own;
         }
         if own.is_empty() || !tidied.contains(char::is_alphanumeric) {
             return own;
@@ -240,8 +243,8 @@ impl Reading {
     }
 
     /// `said`, word for word, without what was only for Rino. All of it if the LLM
-    /// named words that weren't said.
-    fn own_words(&self, said: &str) -> String {
+    /// named words that weren't said. `gap` is put where something was left out.
+    fn own_words(&self, said: &str, gap: &str) -> String {
         let mut rest = said.to_owned();
         // The LLM may name the same words in both places: only the longer ones count.
         let side_core = core(self.side().unwrap_or_default());
@@ -258,7 +261,7 @@ impl Reading {
                 tracing::warn!("not in the message once: {part:?}");
                 return said.to_owned();
             };
-            rest.replace_range(found, " ");
+            rest.replace_range(found, gap);
         }
         if !self.leave_out.is_empty() || side.is_some() {
             rest = rest.trim_start_matches([' ', ',', ':', ';']).to_owned();
@@ -271,16 +274,29 @@ impl Reading {
     }
 }
 
+fn words(text: &str) -> Vec<String> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether something that was said is missing from `new`: most of a sentence, or four words
+/// in a row. A single word may be a filler, and repeated words are all there once.
+fn is_missing(own: &str, new: &str) -> bool {
+    let kept = words(new);
+    let is_gone = |w: &String| !kept.contains(w);
+    let is_sentence_gone = own.split(['.', '?', '!', '।']).any(|sentence| {
+        let said = words(sentence);
+        said.len() > 1 && said.iter().filter(|w| is_gone(w)).count() * 2 >= said.len()
+    });
+    is_sentence_gone || words(own).windows(4).any(|w| w.iter().all(is_gone))
+}
+
 /// Whether `new` can be `own` with better wording. Much longer is an addition, much
 /// shorter a summary, and mostly other words are an answer.
 fn is_tidied(own: &str, new: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        words
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
     let (said, typed) = (words(own), words(new));
     let kept = typed.iter().filter(|w| said.contains(w)).count();
     let (new, own) = (new.chars().count(), own.chars().count());
@@ -735,7 +751,6 @@ mod tests {
                 note(said, json!({"text": text, "leave_out": [request]})),
                 text
             );
-            assert_eq!(note(said, json!({"text": text})), text);
             // The LLM may take the note for a part of the request.
             assert_eq!(note(said, json!({"text": text, "leave_out": [said]})), text);
         }
@@ -750,6 +765,28 @@ mod tests {
         let fields = json!({"text": "Milk is out.", "begun": begun});
         assert_eq!(note(both, fields), "Milk is out.");
         assert_eq!(note(both, json!({"text": "Milk is out."})), both);
+    }
+
+    #[test]
+    fn a_note_leaves_nothing_out_unnoticed() {
+        let note = |said: &str, text: &str, begun: Option<&str>| {
+            let reply = json!({"kind": "note", "state": "done", "box": null, "text": text,
+                "begun": begun, "leave_out": ["Make a note that"]});
+            reading_of(&reply.to_string()).unwrap().message(said)
+        };
+        let text = "The cache is too small.";
+        let said = "Fix it. Make a note that the cache is too small.";
+        assert_eq!(note(said, text, None), "Fix it. the cache is too small.");
+        assert_eq!(note(said, text, Some("Fix it.")), text);
+        let said = "Rename the login page make a note that the cache is too small";
+        assert!(note(said, text, None).contains("Rename the login page"));
+        // Fillers, repetitions and misheard words are no loss.
+        for said in [
+            "Um. Make a note that the, uh, the cache is is too small.",
+            "Make a note that the cash is, you know, too small. Too small.",
+        ] {
+            assert_eq!(note(said, text, None), text);
+        }
     }
 
     #[tokio::test]
