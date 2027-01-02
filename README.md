@@ -103,7 +103,7 @@ Certificate > Code Signing.
 
 Audio stays on this Mac. It is never written to disk unless you tick **Keep my recordings**
 in the settings, which is off at first. Rino then keeps what you say before each pause, its
-text and what became of it, up to 1 GB, in `recordings` next to the config, to learn from your voice when
+text, what Rino made of it and what became of it, up to 1 GB, in `recordings` next to the config, to learn from your voice when
 you have finished. Clear and "cancel prompt" delete the recordings of that message. TinyASR, a set of small models
 inside Rino, turns it into text; Rino keeps the text of up to 30 minutes of unsent
 speech in memory. Once Rino knows how loud you usually are from the messages you sent, it skips

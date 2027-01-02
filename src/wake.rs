@@ -299,6 +299,8 @@ struct Check {
     /// Stops when this is dropped.
     task: JoinSet<Result<Reading>>,
     reading: Option<Reading>,
+    /// How long after the pause the LLM answered or failed, in ms.
+    answered_after: Option<u64>,
     quiet_since: Instant,
     /// What was said before the pause, if the speaker wants it kept.
     recording: Option<Recording>,
@@ -361,6 +363,7 @@ impl Check {
             may_ask,
             task,
             reading: None,
+            answered_after: None,
             quiet_since,
             recording: None,
         }
@@ -377,6 +380,8 @@ impl Check {
         ) {
             return;
         }
+        let reading = self.reading.as_ref();
+        // What the speaker wanted shows in what they did next. The rest is what Rino did.
         let about = json!({
             "message": recording.message,
             "pause": self.pause,
@@ -384,8 +389,17 @@ impl Check {
             "after_ms": now_ms().saturating_sub(self.pause),
             "text": recording.text,
             "heard": self.heard,
-            "state": self.reading.as_ref().map(|r| format!("{:?}", r.state)),
+            "state": reading.map(|r| format!("{:?}", r.state)),
+            "why": reading.and_then(|r| r.why.as_deref()),
+            "kind": reading.map(|r| format!("{:?}", r.kind)),
+            "would_send": reading.map(|r| r.message(&self.heard)),
+            "only_closing": self.is_only_closing(),
+            // Without a state, this tells a failed LLM from one that had no time to answer.
+            "answered_after_ms": self.answered_after,
             "language": format!("{:?}", settings::language()),
+            "version": settings::version(),
+            "model": settings::model(),
+            "effort": settings::effort(),
         });
         if let Err(e) = recordings::keep(recording, self.pause, &about) {
             tracing::warn!("couldn't keep a recording: {e:#}");
@@ -402,6 +416,7 @@ impl Check {
         let Some(answer) = self.task.try_join_next() else {
             return false;
         };
+        self.answered_after = Some(now_ms().saturating_sub(self.pause));
         match answer {
             Ok(Ok(mut reading)) => {
                 tracing::info!("{reading:?} after {:?}", self.quiet_since.elapsed());
