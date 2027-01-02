@@ -10,6 +10,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import wave
 from pathlib import Path
 
@@ -34,6 +35,13 @@ def load(folder: Path) -> dict[int, list[dict]]:
     return dict(sorted(messages.items()))
 
 
+def ends_with_an_order(pause: dict) -> bool:
+    """Whether the last words were left out of what Rino sent. Unknown before 0.1.108."""
+    words = [re.sub(r"\W", "", w.lower()) for w in pause["heard"].split()]
+    sent = re.sub(r"\W", "", (pause.get("would_send") or "").lower())
+    return bool(sent) and "".join(words[-3:]) not in sent[-60:]
+
+
 def propose(pause: dict, after: dict | None, after_is_closing: bool) -> tuple[str, str, str]:
     """What the speaker meant, the evidence, and why someone has to check it, if so."""
     fate = pause["fate"]
@@ -43,8 +51,10 @@ def propose(pause: dict, after: dict | None, after_is_closing: bool) -> tuple[st
         return "command", "only closing words", ""
     if fate in SENT:
         check = ""
-        if "only_closing" not in pause and after is None and fate == "sent_by_voice":
-            check = "is this only a closing command?"
+        if fate == "sent_by_voice":
+            check = "is this piece only closing words, or does it end with them?"
+        elif ends_with_an_order(pause):
+            check = "it ends with words that were not sent: an order to Rino?"
         return "finished", "sent, and nothing more in this message", check
     if fate == "went_on" and after:
         if after_is_closing:

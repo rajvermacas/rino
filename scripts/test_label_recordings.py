@@ -29,6 +29,20 @@ class Labels(unittest.TestCase):
         rows = self.rows(pause(1, "went_on", "Done"), pause(3000, "sent_by_silence", "Done"))
         self.assertEqual(rows[0], ("more-to-come", "false-complete", True))
 
+    def test_closing_words_after_content_are_checked(self):
+        # only_closing is about the whole message, so it is false here.
+        rows = self.rows(pause(1, "went_on", "Cut"), pause(3000, "sent_by_voice", "Send"))
+        self.assertTrue(rows[1][2])
+        rows = self.rows(pause(1, "went_on", "Cut"), pause(3000, "sent_by_voice", "Send"),
+                         decisions={"3000": {"meant": "command", "because": "only closing words"}})
+        self.assertEqual(rows[0], ("finished", "false-incomplete", True))
+
+    def test_an_order_at_the_end_is_checked(self):
+        said = {"heard": "Is this right? Put it in the chat.", "would_send": "Is this right?"}
+        self.assertTrue(self.rows(pause(1, "sent_by_silence", "Done", **said))[0][2])
+        said["would_send"] = said["heard"]
+        self.assertFalse(self.rows(pause(1, "sent_by_silence", "Done", **said))[0][2])
+
     def test_a_decision_wins(self):
         decisions = {"1": {"meant": "more-to-come", "because": "asked Rino to wait"}}
         rows = self.rows(pause(1, "went_on", "Cut"), pause(3000, "sent_by_voice", "Send", only_closing=True), decisions=decisions)

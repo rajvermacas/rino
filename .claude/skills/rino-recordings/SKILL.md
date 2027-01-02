@@ -42,7 +42,8 @@ It writes `recordings-labels.json` (the dataset) and `recordings-audit.md` (to r
 - `after_ms`: from the pause to that fate. After `went_on` it includes the next piece's
   length, so the real silence is `after_ms` minus that; the script gives it as `silence_ms`.
 - Since 0.1.108 also `why`, `kind`, `would_send`, `only_closing`, `answered_after_ms`,
-  `version`, `model` and `effort`. For older ones, the reason may still be in
+  `version`, `model` and `effort`. `only_closing` is about the whole message, not this piece:
+  it is false for "send it now" after other pieces. For older ones, the reason may still be in
   `~/Library/Logs/Rino*.log`, in the `Reading {` line after the pause.
 
 ## Rules
